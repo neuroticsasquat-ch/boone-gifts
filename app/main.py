@@ -33,7 +33,13 @@ def create_app() -> FastAPI:
             dsn=settings.sentry_dsn,
             environment=settings.environment,
             release=settings.release,
-            send_default_pii=False,
+            # sentry-sdk 3 replaced send_default_pii=False with this, and defaults it to collecting
+            # user identity, cookies and unscrubbed request bodies (login passwords included).
+            data_collection={
+                "user_info": False,
+                "cookies": {"mode": "off"},
+                "http_bodies": [],
+            },
             traces_sample_rate=0.1,
             integrations=[
                 FastApiIntegration(),
