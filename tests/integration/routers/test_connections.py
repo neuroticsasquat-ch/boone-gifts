@@ -256,7 +256,11 @@ def test_disconnect_unclaims_gifts(client, member_user, member_headers, admin_us
     gift = Gift(list_id=gift_list.id, name="Claimed Gift")
     db.add(gift)
     db.flush()
-    db.add(Claim(gift_id=gift.id, user_id=admin_user.id, claimed_at=datetime.now(UTC)))
+    db.add(
+        Claim(
+            is_exclusive=True, gift_id=gift.id, user_id=admin_user.id, claimed_at=datetime.now(UTC)
+        )
+    )
     db.flush()
 
     response = client.delete(
@@ -267,7 +271,7 @@ def test_disconnect_unclaims_gifts(client, member_user, member_headers, admin_us
 
     # The claim row goes, so the purchase state and amount go with it.
     db.refresh(gift)
-    assert gift.claim is None
+    assert gift.claims == []
 
 
 def test_disconnect_removes_folder_items(

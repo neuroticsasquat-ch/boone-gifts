@@ -108,7 +108,7 @@ function viewerListWithClaim(purchasedAt: string | null) {
     is_archived: false, claim_candidates: [], claim_options: [],
     gifts: [{
       id: 10, name: "Cast iron skillet", description: null, url: null, price: "39.00",
-      claimed_by_id: 2, claimed_at: "2026-01-02",
+      is_multiple: false, claim_count: 1, claimed_by_me: true, claimed_at: "2026-01-02",
       purchased_at: purchasedAt, amount_paid: purchasedAt === null ? null : "32.50",
       created_at: "2026-01-01", updated_at: "2026-01-01",
     }],

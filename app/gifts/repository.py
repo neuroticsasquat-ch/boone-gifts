@@ -10,6 +10,7 @@ def create_gift(
     description: str | None,
     url: str | None,
     price=None,
+    is_multiple: bool = False,
 ) -> Gift:
     gift = Gift(
         list_id=list_id,
@@ -17,6 +18,7 @@ def create_gift(
         description=description,
         url=url,
         price=price,
+        is_multiple=is_multiple,
     )
     db.add(gift)
     db.flush()

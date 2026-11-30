@@ -766,10 +766,16 @@ def shopping_world(db, family_world):
     now = datetime.now(UTC)
     db.add_all(
         [
-            Claim(gift_id=to_buy.id, user_id=w.u.id, claimed_at=now),
-            Claim(gift_id=bought.id, user_id=w.u.id, claimed_at=now, purchased_at=now),
-            Claim(gift_id=qs.id, user_id=w.q.id, claimed_at=now),
-            Claim(gift_id=on_l_q.id, user_id=w.u.id, claimed_at=now),
+            Claim(is_exclusive=True, gift_id=to_buy.id, user_id=w.u.id, claimed_at=now),
+            Claim(
+                is_exclusive=True,
+                gift_id=bought.id,
+                user_id=w.u.id,
+                claimed_at=now,
+                purchased_at=now,
+            ),
+            Claim(is_exclusive=True, gift_id=qs.id, user_id=w.q.id, claimed_at=now),
+            Claim(is_exclusive=True, gift_id=on_l_q.id, user_id=w.u.id, claimed_at=now),
         ]
     )
     db.flush()
@@ -895,7 +901,7 @@ def test_the_count_costs_no_query_per_row(client, db, shopping_world):
             gift = Gift(list_id=extra.id, name=f"Extra {n} gift {m}")
             db.add(gift)
             db.flush()
-            db.add(Claim(gift_id=gift.id, user_id=w.u.id, claimed_at=now))
+            db.add(Claim(is_exclusive=True, gift_id=gift.id, user_id=w.u.id, claimed_at=now))
     db.flush()
 
     after, rows_after = count_queries()
@@ -930,6 +936,7 @@ def test_the_badge_reaches_a_claim_on_a_directly_shared_list(client, db, family_
     db.flush()
     db.add(
         Claim(
+            is_exclusive=True,
             gift_id=gift.id,
             user_id=w.u.id,
             occasion_id=None,  # no occasion: this is the gap the badge covers

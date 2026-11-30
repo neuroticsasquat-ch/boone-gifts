@@ -157,7 +157,7 @@ export function ListDetail() {
       )}
 
       {/* The gifts are the page. */}
-      <GiftsTab list={list} listId={listId} isOwner={isOwner} userId={user!.id} queryClient={queryClient} />
+      <GiftsTab list={list} listId={listId} isOwner={isOwner} queryClient={queryClient} />
 
       {/* Sharing is over the page, not above the gifts: as an inline region it
           pushed the list's own content down, and at M3's ~50 connections and

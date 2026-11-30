@@ -132,14 +132,22 @@ export interface Gift {
   /** The *owner's* asking price. Public to every viewer, and never the same
    * thing as what the claimer paid — see `amount_paid`. */
   price: string | null;
-  claimed_by_id: number | null;
+  /** The owner's setting: a multiple gift stays open to claim after it is
+   * claimed, once per account (NEU-2662). */
+  is_multiple: boolean;
+  /** How many claims stand on the gift, the viewer's own included. The only
+   * thing a viewer learns about a claim that is not theirs. */
+  claim_count: number;
+  /** Whether the viewer holds a claim on it. The three fields below are that
+   * claim's, and null when they hold none. */
+  claimed_by_me: boolean;
   claimed_at: string | null;
   purchased_at: string | null;
-  /** What the **claimer** paid, and only ever legible to them: the claim these
-   * fields are flattened from is private, and no owner-facing response carries
-   * it (project spec §6.3). A string over the wire like `price`, because the
-   * backend serialises `Decimal` that way. Null is a first-class answer — the
-   * claimer skipped the amount — not a missing value to guess at. */
+  /** What the **viewer** paid, on their own claim. Nobody else's claim ever
+   * reaches this payload, and no owner-facing response carries one (project
+   * spec §6.3). A string over the wire like `price`, because the backend
+   * serialises `Decimal` that way. Null is a first-class answer — the claimer
+   * skipped the amount — not a missing value to guess at. */
   amount_paid: string | null;
   created_at: string;
   updated_at: string;
@@ -151,6 +159,9 @@ export interface GiftOwnerView {
   description: string | null;
   url: string | null;
   price: string | null;
+  /** The owner's own setting, read back. Nothing here says whether the gift
+   * has been claimed. */
+  is_multiple: boolean;
   created_at: string;
   updated_at: string;
 }

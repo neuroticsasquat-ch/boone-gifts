@@ -16,11 +16,14 @@ from app.services.exceptions import (
 )
 
 
-def _make_gift(id: int = 1, list_id: int = 10, name: str = "Test Gift") -> MagicMock:
+def _make_gift(
+    id: int = 1, list_id: int = 10, name: str = "Test Gift", is_multiple: bool = False
+) -> MagicMock:
     gift = MagicMock(spec=Gift)
     gift.id = id
     gift.list_id = list_id
     gift.name = name
+    gift.is_multiple = is_multiple
     return gift
 
 
@@ -44,6 +47,15 @@ LIST_REPO = "app.gifts.service.list_repo"
 RESOLVE = "app.gifts.service.claim_service.resolve_filing"
 
 
+@pytest.fixture(autouse=True)
+def _for_viewer():
+    """The claim endpoints answer with a viewer-relative schema built from the
+    refreshed row. These tests are about the rules, not the payload — the
+    integration tests read the payload — so the flattening is stubbed out."""
+    with patch("app.gifts.service._for_viewer") as stub:
+        yield stub
+
+
 def _make_non_archived_list():
     gift_list = MagicMock()
     gift_list.is_archived = False
@@ -63,7 +75,7 @@ def test_create_gift(mock_create):
         db, list_id=10, name="Test Gift", description="Desc", url=None, price=None
     )
 
-    mock_create.assert_called_once_with(db, 10, "Test Gift", "Desc", None, None)
+    mock_create.assert_called_once_with(db, 10, "Test Gift", "Desc", None, None, False)
     assert result.id == 1
     assert result.name == "Test Gift"
 
@@ -108,7 +120,7 @@ def test_update_gift_wrong_list(mock_get):
 
 
 @patch(f"{REPO}.delete_gift")
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift", return_value=None)
+@patch(f"{CLAIMS_REPO}.gift_has_claims", return_value=False)
 @patch(f"{REPO}.get_gift_by_id")
 def test_delete_gift(mock_get, mock_claim, mock_delete):
     db = MagicMock()
@@ -120,12 +132,11 @@ def test_delete_gift(mock_get, mock_claim, mock_delete):
     mock_delete.assert_called_once_with(db, gift)
 
 
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift")
+@patch(f"{CLAIMS_REPO}.gift_has_claims", return_value=True)
 @patch(f"{REPO}.get_gift_by_id")
 def test_delete_gift_claimed(mock_get, mock_claim):
     db = MagicMock()
     mock_get.return_value = _make_gift(id=1, list_id=10)
-    mock_claim.return_value = _make_claim(gift_id=1, user_id=99)
 
     with pytest.raises(ConflictError):
         service.delete_gift(db, gift_id=1, list_id=10)
@@ -138,11 +149,12 @@ CLAIMER = SimpleNamespace(id=99)
 
 
 @patch(f"{RESOLVE}", return_value=None)
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift", return_value=None)
+@patch(f"{CLAIMS_REPO}.gift_has_claims", return_value=False)
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift", return_value=None)
 @patch(f"{LIST_REPO}.get_list_by_id")
 @patch(f"{CLAIMS_REPO}.create_claim")
 @patch(f"{REPO}.get_gift_by_id")
-def test_claim_gift_success(mock_get, mock_claim, mock_get_list, _standing, _resolve):
+def test_claim_gift_success(mock_get, mock_claim, mock_get_list, _mine, _any, _resolve):
     db = MagicMock()
     gift = _make_gift(id=1, list_id=10)
     mock_get.return_value = gift
@@ -152,7 +164,7 @@ def test_claim_gift_success(mock_get, mock_claim, mock_get_list, _standing, _res
     service.claim_gift(db, gift_id=1, list_id=10, owner_id=5, user=CLAIMER)
 
     mock_get.assert_called_once_with(db, 1)
-    mock_claim.assert_called_once_with(db, 1, 99, None)
+    mock_claim.assert_called_once_with(db, 1, 99, None, is_exclusive=True)
     db.refresh.assert_called_once_with(gift)
 
 
@@ -166,11 +178,12 @@ def test_claim_gift_by_owner(mock_get):
 
 
 @patch(f"{RESOLVE}", return_value=None)
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift", return_value=None)
+@patch(f"{CLAIMS_REPO}.gift_has_claims", return_value=False)
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift", return_value=None)
 @patch(f"{LIST_REPO}.get_list_by_id")
 @patch(f"{CLAIMS_REPO}.create_claim", return_value=None)
 @patch(f"{REPO}.get_gift_by_id")
-def test_claim_gift_already_claimed(mock_get, mock_claim, mock_get_list, _standing, _resolve):
+def test_claim_gift_already_claimed(mock_get, mock_claim, mock_get_list, _mine, _any, _resolve):
     """The repository loses the race and says so by returning None."""
     db = MagicMock()
     mock_get.return_value = _make_gift(id=1, list_id=10)
@@ -179,38 +192,102 @@ def test_claim_gift_already_claimed(mock_get, mock_claim, mock_get_list, _standi
     with pytest.raises(ConflictError):
         service.claim_gift(db, gift_id=1, list_id=10, owner_id=5, user=CLAIMER)
 
-    mock_claim.assert_called_once_with(db, 1, 99, None)
+    mock_claim.assert_called_once_with(db, 1, 99, None, is_exclusive=True)
 
 
 @patch(f"{RESOLVE}")
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift")
+@patch(f"{CLAIMS_REPO}.gift_has_claims", return_value=True)
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift", return_value=None)
 @patch(f"{LIST_REPO}.get_list_by_id")
 @patch(f"{CLAIMS_REPO}.create_claim")
 @patch(f"{REPO}.get_gift_by_id")
 def test_a_standing_claim_is_409_before_the_filing_is_resolved(
-    mock_get, mock_claim, mock_get_list, mock_standing, mock_resolve
+    mock_get, mock_claim, mock_get_list, _mine, _any, mock_resolve
 ):
     """The claim rules that predate filing take precedence, so an already
     claimed gift answers 409 even where the filing would have been ambiguous."""
     db = MagicMock()
     mock_get.return_value = _make_gift(id=1, list_id=10)
     mock_get_list.return_value = _make_non_archived_list()
-    mock_standing.return_value = _make_claim(gift_id=1, user_id=7)
 
-    with pytest.raises(ConflictError):
+    with pytest.raises(ConflictError, match="Gift already claimed"):
         service.claim_gift(db, gift_id=1, list_id=10, owner_id=5, user=CLAIMER)
 
     mock_resolve.assert_not_called()
     mock_claim.assert_not_called()
 
 
+@patch(f"{RESOLVE}", return_value=None)
+@patch(f"{CLAIMS_REPO}.gift_has_claims", return_value=True)
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift", return_value=None)
+@patch(f"{LIST_REPO}.get_list_by_id")
+@patch(f"{CLAIMS_REPO}.create_claim")
+@patch(f"{REPO}.get_gift_by_id")
+def test_a_multiple_gift_takes_another_claim_as_a_shared_one(
+    mock_get, mock_claim, mock_get_list, _mine, _any, _resolve
+):
+    """Claims standing on a multiple gift do not close it, and the new claim
+    is written as non-exclusive so the partial index lets it stand."""
+    db = MagicMock()
+    mock_get.return_value = _make_gift(id=1, list_id=10, is_multiple=True)
+    mock_claim.return_value = _make_claim(gift_id=1, user_id=99)
+    mock_get_list.return_value = _make_non_archived_list()
+
+    service.claim_gift(db, gift_id=1, list_id=10, owner_id=5, user=CLAIMER)
+
+    mock_claim.assert_called_once_with(db, 1, 99, None, is_exclusive=False)
+
+
+@patch(f"{RESOLVE}")
+@patch(f"{CLAIMS_REPO}.gift_has_claims", return_value=True)
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift")
+@patch(f"{LIST_REPO}.get_list_by_id")
+@patch(f"{CLAIMS_REPO}.create_claim")
+@patch(f"{REPO}.get_gift_by_id")
+def test_the_callers_own_claim_is_409_even_on_a_multiple_gift(
+    mock_get, mock_claim, mock_get_list, mock_mine, _any, mock_resolve
+):
+    db = MagicMock()
+    mock_get.return_value = _make_gift(id=1, list_id=10, is_multiple=True)
+    mock_get_list.return_value = _make_non_archived_list()
+    mock_mine.return_value = _make_claim(gift_id=1, user_id=99)
+
+    with pytest.raises(ConflictError, match="already claimed this gift"):
+        service.claim_gift(db, gift_id=1, list_id=10, owner_id=5, user=CLAIMER)
+
+    mock_mine.assert_called_once_with(db, 1, 99)
+    mock_resolve.assert_not_called()
+    mock_claim.assert_not_called()
+
+
+@patch(f"{RESOLVE}", return_value=None)
+@patch(f"{CLAIMS_REPO}.gift_has_claims", return_value=False)
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift")
+@patch(f"{LIST_REPO}.get_list_by_id")
+@patch(f"{CLAIMS_REPO}.create_claim", return_value=None)
+@patch(f"{REPO}.get_gift_by_id")
+def test_losing_a_double_submit_says_the_claim_is_already_yours(
+    mock_get, _create, mock_get_list, mock_mine, _any, _resolve
+):
+    """Two submits from one account race past the pre-check; the loser is the
+    caller's own second claim, refused by `uq_claims_gift_user`."""
+    db = MagicMock()
+    mock_get.return_value = _make_gift(id=1, list_id=10, is_multiple=True)
+    mock_get_list.return_value = _make_non_archived_list()
+    mock_mine.side_effect = [None, _make_claim(gift_id=1, user_id=99)]
+
+    with pytest.raises(ConflictError, match="already claimed this gift"):
+        service.claim_gift(db, gift_id=1, list_id=10, owner_id=5, user=CLAIMER)
+
+
 @patch(f"{RESOLVE}", return_value=3)
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift", return_value=None)
+@patch(f"{CLAIMS_REPO}.gift_has_claims", return_value=False)
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift", return_value=None)
 @patch(f"{LIST_REPO}.get_list_by_id")
 @patch(f"{CLAIMS_REPO}.create_claim")
 @patch(f"{REPO}.get_gift_by_id")
 def test_the_resolved_filing_is_what_gets_written(
-    mock_get, mock_claim, mock_get_list, _standing, mock_resolve
+    mock_get, mock_claim, mock_get_list, _mine, _any, mock_resolve
 ):
     db = MagicMock()
     gift_list = _make_non_archived_list()
@@ -233,12 +310,13 @@ def test_the_resolved_filing_is_what_gets_written(
 
 
 @patch(f"{RESOLVE}", side_effect=BadRequestError("ambiguous_occasion"))
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift", return_value=None)
+@patch(f"{CLAIMS_REPO}.gift_has_claims", return_value=False)
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift", return_value=None)
 @patch(f"{LIST_REPO}.get_list_by_id")
 @patch(f"{CLAIMS_REPO}.create_claim")
 @patch(f"{REPO}.get_gift_by_id")
 def test_an_ambiguous_filing_writes_no_claim(
-    mock_get, mock_claim, mock_get_list, _standing, _resolve
+    mock_get, mock_claim, mock_get_list, _mine, _any, _resolve
 ):
     """Resolution happens before the insert, so the 400 leaves nothing behind."""
     db = MagicMock()
@@ -256,7 +334,7 @@ def test_an_ambiguous_filing_writes_no_claim(
 
 @patch(f"{LIST_REPO}.get_list_by_id")
 @patch(f"{CLAIMS_REPO}.delete_claim")
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift")
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift")
 @patch(f"{REPO}.get_gift_by_id")
 def test_unclaim_gift_success(mock_get, mock_get_claim, mock_delete, mock_get_list):
     db = MagicMock()
@@ -275,23 +353,26 @@ def test_unclaim_gift_success(mock_get, mock_get_claim, mock_delete, mock_get_li
 
 @patch(f"{LIST_REPO}.get_list_by_id")
 @patch(f"{CLAIMS_REPO}.delete_claim")
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift")
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift")
 @patch(f"{REPO}.get_gift_by_id")
 def test_unclaim_gift_not_claimer(mock_get, mock_get_claim, mock_delete, mock_get_list):
     db = MagicMock()
     mock_get.return_value = _make_gift(id=1, list_id=10)
-    mock_get_claim.return_value = _make_claim(gift_id=1, user_id=50)
+    # Somebody else holds a claim, but the lookup is by gift *and* caller.
+    mock_get_claim.return_value = None
     mock_get_list.return_value = _make_non_archived_list()
 
     with pytest.raises(ForbiddenError):
         service.unclaim_gift(db, gift_id=1, list_id=10, user_id=99)
+
+    mock_get_claim.assert_called_once_with(db, 1, 99)
 
     mock_delete.assert_not_called()
 
 
 @patch(f"{LIST_REPO}.get_list_by_id")
 @patch(f"{CLAIMS_REPO}.delete_claim")
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift", return_value=None)
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift", return_value=None)
 @patch(f"{REPO}.get_gift_by_id")
 def test_unclaim_gift_unclaimed(mock_get, mock_get_claim, mock_delete, mock_get_list):
     db = MagicMock()
@@ -308,7 +389,7 @@ def test_unclaim_gift_unclaimed(mock_get, mock_get_claim, mock_delete, mock_get_
 
 
 @patch(f"{CLAIMS_REPO}.update_claim")
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift")
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift")
 @patch(f"{REPO}.get_gift_by_id")
 def test_purchase_records_the_amount(mock_get, mock_get_claim, mock_update):
     db = MagicMock()
@@ -326,7 +407,7 @@ def test_purchase_records_the_amount(mock_get, mock_get_claim, mock_update):
 
 
 @patch(f"{CLAIMS_REPO}.update_claim")
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift")
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift")
 @patch(f"{REPO}.get_gift_by_id")
 def test_purchase_without_an_amount_leaves_it_alone(mock_get, mock_get_claim, mock_update):
     """Skipping the amount is one click, and re-ticking must not wipe what was
@@ -341,7 +422,7 @@ def test_purchase_without_an_amount_leaves_it_alone(mock_get, mock_get_claim, mo
 
 
 @patch(f"{CLAIMS_REPO}.update_claim")
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift")
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift")
 @patch(f"{REPO}.get_gift_by_id")
 def test_purchase_with_an_explicit_null_clears_the_amount(mock_get, mock_get_claim, mock_update):
     db = MagicMock()
@@ -353,19 +434,21 @@ def test_purchase_with_an_explicit_null_clears_the_amount(mock_get, mock_get_cla
     assert mock_update.call_args.args[2]["amount_paid"] is None
 
 
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift")
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift")
 @patch(f"{REPO}.get_gift_by_id")
 def test_purchase_by_a_non_claimer(mock_get, mock_get_claim):
     db = MagicMock()
     mock_get.return_value = _make_gift(id=1, list_id=10)
-    mock_get_claim.return_value = _make_claim(gift_id=1, user_id=50)
+    mock_get_claim.return_value = None
 
     with pytest.raises(ForbiddenError):
         service.purchase_gift(db, gift_id=1, list_id=10, user_id=99, updates={})
 
+    mock_get_claim.assert_called_once_with(db, 1, 99)
+
 
 @patch(f"{CLAIMS_REPO}.update_claim")
-@patch(f"{CLAIMS_REPO}.get_claim_for_gift")
+@patch(f"{CLAIMS_REPO}.get_user_claim_for_gift")
 @patch(f"{REPO}.get_gift_by_id")
 def test_unpurchase_keeps_the_amount(mock_get, mock_get_claim, mock_update):
     """`amount_paid` survives unticking, so re-ticking does not make the user

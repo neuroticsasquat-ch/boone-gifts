@@ -13,7 +13,7 @@ under [Frontend](#frontend). Conventions, commands, and architecture live in
 | **List** | A gift list owned by exactly one account | `lists` |
 | **Gift** | An item on a list. Carries the owner's asking price and whether it is a *multiple gift*, and nothing about who has claimed it | `gifts` |
 | **Multiple gift** | A gift its owner has marked as welcome from more than one giver — a gift card, say. It stays open to claim after it is claimed; an ordinary gift closes at its first claim. The mark is the owner's own setting, so the owner sees it; the claims it lets in are as hidden from them as any other | `gifts.is_multiple` |
-| **Claim** | One account's private intent to buy a gift, with what it cost. Invisible to the list's owner. An account holds at most one per gift: an ordinary gift holds one in all, a *multiple gift* one per account | `claims` |
+| **Claim** | One account's private intent to buy a gift, with what it cost. Invisible to the list's owner. An account holds at most one per gift. An ordinary gift takes no claim once it holds one; a *multiple gift* takes one per account | `claims` |
 | **Claim count** | How many claims a gift holds. The only thing a viewer learns about a claim that is not theirs — never who made it, whether it is bought, or what was paid. Never shown to the owner | computed, `app/schemas/gift_list.py` |
 | **Amount paid** | What the *claimer* spent. Distinct from `gifts.price`, the owner's asking price, which every viewer sees | `claims.amount_paid` |
 | **Connection** | An accepted relationship between two accounts. A prerequisite for a direct share — **not** itself a grant of visibility | `connections` |
@@ -125,9 +125,9 @@ vacated by the rename precisely so the family concept could claim it.
 
 11. **A viewer learns one thing about a claim that is not theirs: that it exists.** A gift on a list
     shared with them carries its *claim count* and the viewer's own claim, and nothing else — not
-    the other claimers, not whether they have bought, not what they paid. An ordinary gift holds at
-    most one claim and a *multiple gift* at most one per account, and the database decides both, so
-    a claim race still has exactly one winner ([ADR 0018](docs/adr/0018-a-claim-records-whether-it-is-exclusive.md)).
+    the other claimers, not whether they have bought, not what they paid. An ordinary gift takes no
+    claim once it holds one, and a *multiple gift* takes at most one per account; the database
+    decides both, so a claim race still has exactly one winner ([ADR 0018](docs/adr/0018-a-claim-records-whether-it-is-exclusive.md)).
     The owner may mark or unmark a gift as multiple at any time, and the answer never depends on
     the claims it holds — refusing would disclose them, which invariant 1 forbids. Claims already
     made stand either way; a gift that is no longer multiple takes no new claim while it holds any.

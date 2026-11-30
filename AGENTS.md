@@ -119,7 +119,7 @@ tests/
 - **Route protection**: `get_current_user` (401), `require_admin` (403). Defense in depth: `get_current_user` rejects refresh tokens and checks `is_active`, so a deactivated user cannot authenticate on a still-valid token
 - **Registration is invite-only** — the email comes from the invite record (admin or family invite), never the request body
 - **List access**: `get_list_for_owner` (403 if not owner); `get_list_for_viewer` goes through `can_view_list`
-- **Gift responses**: owners get `GiftOwnerRead` (no claim fields), shared viewers get `GiftRead` (with them, read through `Gift.claim`)
+- **Gift responses**: owners get `GiftOwnerRead` (no claim fields; `is_multiple` is the owner's own setting), shared viewers get `GiftRead`, which is **viewer-relative**: read through `Gift.claims`, it carries the gift's `claim_count`, `claimed_by_me`, and the viewer's *own* `claimed_at`, `purchased_at` and `amount_paid` — nothing about anyone else's claim. Like `GiftListViewerRead` it refuses to flatten an ORM gift without `context={"viewer_id": ...}`: `get_list` passes it, and the claim endpoints get a schema built by `app/gifts/service.py:_for_viewer`, because FastAPI's `response_model` validation has no context to give
 - **List-row responses**: owners get `GiftListRead`, viewers get `GiftListViewerRead` (which adds `claimed_count` and `my_unpurchased_claim_count`). `app/lists/service.py:to_summary` chooses, and passes it the caller as `context={"viewer_id": ...}` because the second count is about that one caller; endpoints returning a mix declare no `response_model`. **Route new list-row responses through `to_summaries`**, the plural seam that wraps it: it makes the one batched `get_share_routes` query for the page, so a surface inherits both the right schema and its `shared_via` routes instead of shipping empty arrays by forgetting a step
 
 ## Visibility model
@@ -234,11 +234,29 @@ row that asks (`CONTEXT.md` term *Archive prompt*).
 
 ### Claims
 A claim is one account's private intent to buy a gift, and now its own row rather than three columns
-on the gift. See `docs/adr/0003-claims-are-their-own-table.md`.
-- **Table**: `claims` (gift_id **unique**, user_id indexed, occasion_id nullable+indexed, claimed_at,
-  purchased_at, amount_paid `Numeric(10,2)`). The unique `gift_id` is what makes one claimer per
-  gift a constraint rather than a convention, and what decides the winner of a claim race —
-  `create_claim` inserts inside a SAVEPOINT and returns `None` to the loser, who gets the 409
+on the gift. See `docs/adr/0003-claims-are-their-own-table.md` and, for multiple gifts,
+`docs/adr/0018-a-claim-records-whether-it-is-exclusive.md`.
+- **Table**: `claims` (gift_id, user_id indexed, occasion_id nullable+indexed, `is_exclusive`,
+  claimed_at, purchased_at, amount_paid `Numeric(10,2)`). Two constraints, one rule each:
+  `uq_claims_gift_user` on `(gift_id, user_id)` — one claim per account per gift, always — and the
+  **partial** unique index `uq_claims_gift_exclusive` on `gift_id where is_exclusive` — one
+  exclusive claim per gift. `is_exclusive` is true when the gift was *ordinary* at claim time. The
+  constraints, not the service's pre-checks, decide a claim race: `create_claim` inserts inside a
+  SAVEPOINT and returns `None` to the loser, who gets the 409. It takes `is_exclusive` with no
+  default, so the caller always states it
+- **Multiple gifts** (`gifts.is_multiple`, NEU-2662): an ordinary gift closes at its first claim; a
+  multiple gift stays open, once per account. `POST .../claim` answers **409 "You have already
+  claimed this gift."** when the caller holds a claim on it, then **409 "Gift already claimed."**
+  when the gift is ordinary and holds any claim, then **201**. The owner's own gift (403) and an
+  archived list (400) are refused before both 409s; the filing is resolved after them, so an
+  ambiguous filing (400 `ambiguous_occasion`, no row written) only reaches a gift the caller could
+  otherwise claim. A double-submit that loses the race on `uq_claims_gift_user` gets the first
+  409, not the second. **The owner's setting never consults claims**: `is_multiple` can be changed either way
+  at any time and the response is the same shape whatever the gift holds — refusing, or warning,
+  would tell the owner that it has been claimed. Claims already made stand both ways; a gift
+  unmarked while it holds claims takes no new one
+- Unclaim, purchase, unpurchase and `PATCH /claims/{id}` act on **the caller's own claim** and no
+  other; a caller with none gets 403
 - `POST /lists/{id}/gifts/{gift_id}/claim` — **201**, body `{ occasion_id }` optional, and the
   response states the filing actually recorded. `DELETE` deletes the row, so the purchase state and
   the amount go with it and there is no explicit reset to forget
@@ -429,6 +447,7 @@ agreeing on `(owner_id, account_person_id, recipient_name)` are one giftee.
 | `c1f9a7d4e260` | `budgets` table |
 | `f6b2c9e41a58` | `occasion_archive_prompts` table |
 | `b3e8d1c7a925` | `giftee_budgets` table |
+| `c7a4e2f91d38` | `gifts.is_multiple`, `claims.is_exclusive` (backfilled true); `unique (gift_id)` → `uq_claims_gift_user` + partial `uq_claims_gift_exclusive`. Downgrade **refuses** while any gift holds two claims |
 
 ## Testing
 - ~1078 test functions across 69 files
@@ -834,11 +853,28 @@ is the only way to switch that grant off) and names the occasion "— archived".
 
 ### Claims and purchases
 
-A claim lives on its own row on the backend (backend ADR 0003), and `GiftRead` flattens it onto the
-gift for the people the list was shared with: `claimed_by_id`, `claimed_at`, `purchased_at` and
-`amount_paid`. **`GiftOwnerView` carries none of them**, so an owner-facing surface has nothing to
-leak — the rule is structural, not serializer discipline, and `list-detail/GiftsTab.tsx` renders the
-purchase controls from the viewer branch alone.
+A claim lives on its own row on the backend (backend ADR 0003), and `GiftRead` flattens the
+**viewer's own** onto the gift for the people the list was shared with: `claimed_by_me`,
+`claimed_at`, `purchased_at` and `amount_paid`, plus the gift's `claim_count` and `is_multiple`.
+Nothing on `Gift` describes anyone else's claim beyond the count (NEU-2662). **`GiftOwnerView`
+carries none of them** — only `is_multiple`, the owner's own setting — so an owner-facing surface
+has nothing to leak; the rule is structural, not serializer discipline, and
+`list-detail/GiftsTab.tsx` renders the purchase controls from the viewer branch alone.
+
+The viewer's row has three states, decided by `claimed_by_me` and `isOpenToMe(gift)` — no claim of
+mine, and either no claims or a multiple gift — which the **Still available** filter uses too, so
+the filter and the button cannot disagree. **I'm getting** is `claimed_by_me`.
+
+- **Mine**: "✓ Yours", "Never mind" and the purchase control.
+- **Open to me**: "I'll get this".
+- **Otherwise**: "Taken", dimmed.
+
+A **multiple gift** carries the line "More than one person can give this" on every row, the
+owner's included, claimed or not — the same words as the checkbox on the add and edit forms, which
+always sends `is_multiple` so unticking is a write. A viewer's row also says **"Claimed 1 time" /
+"Claimed N times"** on a multiple gift holding a claim, and on any gift holding two or more (one
+unmarked after it was claimed). The count includes the viewer's own claim and never reaches the
+owner.
 
 **`amount_paid` is what the *claimer* paid; `price` is the *owner's* asking price.** They are never
 interchangeable. Both arrive as **strings**, because the backend serialises `Decimal` that way

@@ -14,6 +14,7 @@ that only knows today's field names cannot catch tomorrow's leak.
 
 from datetime import UTC, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 import sqlalchemy
@@ -28,6 +29,8 @@ CLAIM_KEYS = {
     "claims",
     "claimed_at",
     "claimed_by_id",
+    "claimed_by_me",
+    "claim_count",
     "claimed_count",
     "my_unpurchased_claim_count",
     "amount_paid",
@@ -65,6 +68,7 @@ def owned_list_with_a_claim(db, member_user, admin_user, shared_list):
     db.flush()
     db.add(
         Claim(
+            is_exclusive=True,
             gift_id=claimed.id,
             user_id=admin_user.id,
             claimed_at=datetime.now(UTC),
@@ -135,7 +139,8 @@ def test_a_viewer_sees_the_claim_on_the_gift(
     response = client.get(f"/lists/{owned_list_with_a_claim.id}", headers=admin_headers)
     assert response.status_code == 200
     claimed = next(g for g in response.json()["gifts"] if g["name"] == "Claimed")
-    assert claimed["claimed_by_id"] == admin_user.id
+    assert claimed["claimed_by_me"] is True
+    assert claimed["claim_count"] == 1
     assert claimed["purchased_at"] is not None
     assert claimed["amount_paid"] == "31.50"
 
@@ -162,6 +167,7 @@ def test_a_folders_rows_keep_the_count_for_the_lists_it_does_not_own(
     db.flush()
     db.add(
         Claim(
+            is_exclusive=True,
             gift_id=to_buy.id,
             user_id=admin_user.id,
             claimed_at=datetime.now(UTC),
@@ -371,3 +377,79 @@ def test_the_giftee_budget_block_never_names_the_owners_own_list(
         ).status_code
         == 404
     )
+
+
+# --- multiple gifts (NEU-2662) ---
+
+
+@pytest.fixture
+def owned_list_with_a_twice_claimed_multiple_gift(db, member_user, admin_user, shared_list):
+    """The member's list, holding a multiple gift that the admin and a third
+    account have both claimed — the admin's bought, with what they paid."""
+    from app.models.connection import Connection
+    from app.models.list_share import ListShare
+    from app.models.user import User
+
+    third = User(email="third@test.com", name="Third", role="member", password_hash="x")
+    db.add(third)
+    db.flush()
+    db.add_all(
+        [
+            Connection(requester_id=third.id, addressee_id=member_user.id, status="accepted"),
+            ListShare(list_id=shared_list.id, user_id=third.id),
+        ]
+    )
+    card = Gift(list_id=shared_list.id, name="Gift card", is_multiple=True)
+    db.add(card)
+    db.flush()
+    now = datetime.now(UTC)
+    db.add_all(
+        [
+            Claim(
+                is_exclusive=False,
+                gift_id=card.id,
+                user_id=admin_user.id,
+                claimed_at=now,
+                purchased_at=now,
+                amount_paid=Decimal("25.00"),
+            ),
+            Claim(is_exclusive=False, gift_id=card.id, user_id=third.id, claimed_at=now),
+        ]
+    )
+    db.flush()
+    return SimpleNamespace(list=shared_list, gift=card)
+
+
+def test_a_twice_claimed_multiple_gift_reads_blind_to_its_owner(
+    client, member_headers, owned_list_with_a_twice_claimed_multiple_gift
+):
+    """The owner reads back their own setting and nothing that says the gift
+    has been claimed at all, let alone twice."""
+    w = owned_list_with_a_twice_claimed_multiple_gift
+
+    detail = client.get(f"/lists/{w.list.id}", headers=member_headers)
+    assert detail.status_code == 200
+    _assert_blind(detail.json())
+    assert [g["is_multiple"] for g in detail.json()["gifts"]] == [True]
+
+    rows = client.get("/lists?filter=owned", headers=member_headers)
+    assert rows.status_code == 200
+    _assert_blind(rows.json())
+
+    created = client.post(
+        f"/lists/{w.list.id}/gifts",
+        headers=member_headers,
+        json={"name": "Another card", "is_multiple": True},
+    )
+    assert created.status_code == 201
+    _assert_blind(created.json())
+    assert created.json()["is_multiple"] is True
+
+    updated = client.put(
+        f"/lists/{w.list.id}/gifts/{w.gift.id}",
+        headers=member_headers,
+        json={"is_multiple": False},
+    )
+    assert updated.status_code == 200
+    _assert_blind(updated.json())
+    assert updated.json()["is_multiple"] is False

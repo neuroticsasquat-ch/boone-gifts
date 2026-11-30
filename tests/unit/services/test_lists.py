@@ -167,7 +167,8 @@ def test_get_list_as_viewer(mock_validate, mock_sets):
 
     result = service.get_list(db, gift_list, viewer)
 
-    mock_validate.assert_called_once_with(gift_list)
+    # Each gift is viewer-relative, so the detail is told who is asking.
+    mock_validate.assert_called_once_with(gift_list, context={"viewer_id": 10})
     mock_sets.assert_called_once_with(db, gift_list, viewer)
     # candidates is `suggested`, options is `allowed` — swapping them would
     # prompt on every claim and hide the correction path.

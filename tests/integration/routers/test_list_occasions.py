@@ -422,7 +422,11 @@ def claimed(db, world, owned_list):
     folder = Folder(name="Rel's Shopping", owner_id=world.rel.id)
     db.add(folder)
     db.flush()
-    db.add(Claim(gift_id=gift.id, user_id=world.rel.id, claimed_at=datetime.now(UTC)))
+    db.add(
+        Claim(
+            is_exclusive=True, gift_id=gift.id, user_id=world.rel.id, claimed_at=datetime.now(UTC)
+        )
+    )
     db.flush()
     db.add(FolderItem(folder_id=folder.id, list_id=owned_list.id))
     db.flush()
@@ -486,7 +490,7 @@ def test_revoke_claims_release_unclaims_and_drops_folder_items(
     db.refresh(claimed.gift)
     # The claim row goes entirely, taking its purchase state with it.
     assert _claimer_id(db, claimed.gift) is None
-    assert claimed.gift.claim is None
+    assert claimed.gift.claims == []
     assert _items(db, claimed.folder.id) == 0
 
 
@@ -577,6 +581,7 @@ def test_revoke_ignores_the_owners_own_claim(client, db, world, owned_list):
     db.flush()
     db.add(
         Claim(
+            is_exclusive=True,
             gift_id=gift.id,
             user_id=world.owner.id,
             claimed_at=datetime.now(UTC),

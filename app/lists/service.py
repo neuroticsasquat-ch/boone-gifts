@@ -162,7 +162,10 @@ def get_list(
     """
     if gift_list.owner_id == user.id:
         return GiftListDetailOwner.model_validate(gift_list)
-    detail = GiftListDetailViewer.model_validate(gift_list)
+    # Each gift is viewer-relative — the claim count, and which claim (if any)
+    # is this caller's — and `GiftRead` refuses to flatten one without being
+    # told who is asking (NEU-2662).
+    detail = GiftListDetailViewer.model_validate(gift_list, context={"viewer_id": user.id})
     # One query per list detail, not per gift: filing candidates are a property
     # of the list's shares, not of any gift on it.
     allowed, suggested = claim_service.occasion_sets(db, gift_list, user)

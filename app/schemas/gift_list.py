@@ -95,6 +95,9 @@ class GiftOwnerRead(BaseModel):
     description: str | None
     url: str | None
     price: Decimal | None
+    # The owner's own setting, read back to them. Not claim state: nothing here
+    # says whether, or how often, the gift has been claimed (ADR 0018).
+    is_multiple: bool
     created_at: datetime
     updated_at: datetime
 
@@ -102,13 +105,19 @@ class GiftOwnerRead(BaseModel):
 
 
 class GiftRead(BaseModel):
-    """A gift as somebody the list was **shared with** sees it: the gift, plus
-    the claim standing on it.
+    """A gift as somebody the list was **shared with** sees it: the gift, how
+    many claims stand on it, and the viewer's own claim if they hold one.
 
-    The claim lives on its own row now (ADR 0003), so the flat fields below are
-    read through `Gift.claim` rather than off the gift. Flattening happens here
+    The claims live on their own rows (ADR 0003), so the flat fields below are
+    read through `Gift.claims` rather than off the gift. Flattening happens here
     and only here — `GiftOwnerRead` cannot pick it up by forgetting to exclude
     a column, because there is no column.
+
+    **Viewer-relative.** A multiple gift may hold several claims (ADR 0018), and
+    a viewer learns only how many there are and which, if any, is theirs.
+    Nothing here identifies another claimer, or says whether they bought or what
+    they paid. `claimed_at`, `purchased_at` and `amount_paid` are the viewer's
+    own, and null when they hold no claim.
     """
 
     id: int
@@ -116,7 +125,12 @@ class GiftRead(BaseModel):
     description: str | None
     url: str | None
     price: Decimal | None
-    claimed_by_id: int | None = None
+    is_multiple: bool
+    # Required rather than defaulted, for the reason `my_unpurchased_claim_count`
+    # is on `GiftListViewerRead`: a default would let a path that skips the
+    # validator below report an unclaimed gift instead of failing.
+    claim_count: int
+    claimed_by_me: bool
     claimed_at: datetime | None = None
     purchased_at: datetime | None = None
     amount_paid: Decimal | None = None
@@ -127,10 +141,20 @@ class GiftRead(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def flatten_claim(cls, data: Any) -> Any:
-        if not hasattr(data, "claim"):
+    def flatten_claims(cls, data: Any, info: ValidationInfo) -> Any:
+        if not hasattr(data, "claims"):
+            # An already-built `GiftRead` being revalidated, or a mapping that
+            # states its own fields. Neither needs a viewer.
             return data
-        claim = data.claim
+        viewer_id = (info.context or {}).get("viewer_id")
+        if viewer_id is None:
+            raise ValueError(
+                "GiftRead needs a viewer_id in its validation context: which "
+                "claim is the viewer's own is a fact about one caller, and "
+                "defaulting it would tell every viewer they hold none rather "
+                "than fail. Pass context={'viewer_id': ...} when validating."
+            )
+        mine = next((c for c in data.claims if c.user_id == viewer_id), None)
         # `occasion_id` is in this dict and deliberately not a field on
         # `GiftRead`, so Pydantic drops it here. The claimer's filing is private
         # to the claimer, and this schema is handed to every viewer of the list.
@@ -141,11 +165,13 @@ class GiftRead(BaseModel):
             "description": data.description,
             "url": data.url,
             "price": data.price,
-            "claimed_by_id": claim.user_id if claim else None,
-            "claimed_at": claim.claimed_at if claim else None,
-            "purchased_at": claim.purchased_at if claim else None,
-            "amount_paid": claim.amount_paid if claim else None,
-            "occasion_id": claim.occasion_id if claim else None,
+            "is_multiple": data.is_multiple,
+            "claim_count": len(data.claims),
+            "claimed_by_me": mine is not None,
+            "claimed_at": mine.claimed_at if mine else None,
+            "purchased_at": mine.purchased_at if mine else None,
+            "amount_paid": mine.amount_paid if mine else None,
+            "occasion_id": mine.occasion_id if mine else None,
             "created_at": data.created_at,
             "updated_at": data.updated_at,
         }
@@ -238,12 +264,17 @@ class GiftListViewerRead(GiftListRead):
         # things the row cannot answer for itself.
         values = {name: getattr(data, name) for name in cls.model_fields if hasattr(data, name)}
         # Both counts come off the claims already loaded with the row rather
-        # than a query per list: `GiftList.gifts` and `Gift.claim` are both
+        # than a query per list: `GiftList.gifts` and `Gift.claims` are both
         # selectin, so a whole shared scope costs two queries, not two per row.
-        claims = [g.claim for g in data.gifts if g.claim is not None]
-        values["claimed_count"] = len(claims)
+        # `claimed_count` counts *gifts* with at least one claim, so "3 of 10
+        # claimed" can never exceed the gift count once a multiple gift holds
+        # several claims (NEU-2662).
+        values["claimed_count"] = sum(1 for g in data.gifts if g.claims)
         values["my_unpurchased_claim_count"] = sum(
-            1 for claim in claims if claim.user_id == viewer_id and claim.purchased_at is None
+            1
+            for g in data.gifts
+            for claim in g.claims
+            if claim.user_id == viewer_id and claim.purchased_at is None
         )
         return values
 

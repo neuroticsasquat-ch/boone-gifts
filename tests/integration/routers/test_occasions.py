@@ -668,6 +668,7 @@ def _seed_claim(
     db.add(gift)
     db.flush()
     claim = Claim(
+        is_exclusive=True,
         gift_id=gift.id,
         user_id=claimer.id,
         occasion_id=occasion.id if occasion is not None else None,

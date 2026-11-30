@@ -8,6 +8,7 @@ class GiftCreate(BaseModel):
     description: str | None = None
     url: str | None = None
     price: Decimal | None = None
+    is_multiple: bool = False
 
 
 class GiftUpdate(BaseModel):
@@ -15,3 +16,4 @@ class GiftUpdate(BaseModel):
     description: str | None = None
     url: str | None = None
     price: Decimal | None = None
+    is_multiple: bool | None = None

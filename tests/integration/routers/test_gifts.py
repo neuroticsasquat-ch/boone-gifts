@@ -1,6 +1,9 @@
 import threading
 from datetime import UTC, datetime
 from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
 
 from app.models.claim import Claim
 from app.models.gift import Gift
@@ -14,6 +17,7 @@ def _claimed_gift(db, gift_list, name, claimer, purchased_at=None, amount_paid=N
     db.flush()
     db.add(
         Claim(
+            is_exclusive=True,
             gift_id=gift.id,
             user_id=claimer.id,
             claimed_at=datetime.now(UTC),
@@ -150,7 +154,8 @@ def test_claim_gift(client, admin_user, admin_headers, shared_list, db):
     # filed under, so a client is never left guessing (NEU-1269 §3.1).
     assert response.status_code == 201
     data = response.json()
-    assert data["claimed_by_id"] == admin_user.id
+    assert data["claimed_by_me"] is True
+    assert data["claim_count"] == 1
     assert data["claimed_at"] is not None
     # A directly shared list is shared to no occasion, so there is nothing to
     # file under.
@@ -188,7 +193,8 @@ def test_unclaim_gift(client, admin_user, admin_headers, shared_list, db):
     )
     assert response.status_code == 200
     data = response.json()
-    assert data["claimed_by_id"] is None
+    assert data["claimed_by_me"] is False
+    assert data["claim_count"] == 0
     assert data["claimed_at"] is None
 
 
@@ -210,7 +216,8 @@ def test_get_list_hides_claims_from_owner(client, member_headers, admin_user, sh
     response = client.get(f"/lists/{shared_list.id}", headers=member_headers)
     assert response.status_code == 200
     gift_data = response.json()["gifts"][0]
-    assert "claimed_by_id" not in gift_data
+    assert "claimed_by_me" not in gift_data
+    assert "claim_count" not in gift_data
     assert "claimed_at" not in gift_data
 
 
@@ -220,7 +227,8 @@ def test_get_list_shows_claims_to_shared_user(client, admin_user, admin_headers,
     response = client.get(f"/lists/{shared_list.id}", headers=admin_headers)
     assert response.status_code == 200
     gift_data = response.json()["gifts"][0]
-    assert gift_data["claimed_by_id"] == admin_user.id
+    assert gift_data["claimed_by_me"] is True
+    assert gift_data["claim_count"] == 1
 
 
 # --- a list kept for a recipient (NEU-1230) ---
@@ -243,7 +251,7 @@ def test_get_list_with_a_recipient_hides_claims_from_the_owner(
     assert response.status_code == 200
     data = response.json()
     assert data["recipient_name"] == "Beth"
-    assert "claimed_by_id" not in data["gifts"][0]
+    assert "claim_count" not in data["gifts"][0]
     assert "claimed_at" not in data["gifts"][0]
 
 
@@ -446,7 +454,7 @@ def test_purchase_gift(client, admin_user, admin_headers, shared_list, db):
     assert response.status_code == 200
     data = response.json()
     assert data["purchased_at"] is not None
-    assert data["claimed_by_id"] == admin_user.id
+    assert data["claimed_by_me"] is True
 
 
 def test_unpurchase_gift(client, admin_user, admin_headers, shared_list, db):
@@ -500,7 +508,7 @@ def test_unclaim_clears_purchased_at(client, admin_user, admin_headers, shared_l
     )
     assert response.status_code == 200
     data = response.json()
-    assert data["claimed_by_id"] is None
+    assert data["claimed_by_me"] is False
     assert data["purchased_at"] is None
 
 
@@ -585,9 +593,246 @@ def test_unclaiming_takes_the_amount_with_it(client, admin_user, admin_headers, 
     )
     assert response.status_code == 200
     data = response.json()
-    assert data["claimed_by_id"] is None
+    assert data["claimed_by_me"] is False
     assert data["purchased_at"] is None
     assert data["amount_paid"] is None
 
     db.expire_all()
     assert db.query(Claim).filter_by(gift_id=gift.id).one_or_none() is None
+
+
+# --- multiple gifts (NEU-2662) ---
+#
+# The member owns `shared_list`. Three accounts can see it: the admin (A, via
+# the conftest share) and B and C, added here. Built per test because nearly
+# every test below claims, so none of it is read-only.
+
+
+def _viewer(db, owner, gift_list, email, name):
+    from app.dependencies import create_access_token
+    from app.models.connection import Connection
+    from app.models.list_share import ListShare
+    from app.models.user import User
+
+    user = User(email=email, name=name, role="member", password_hash="x")
+    db.add(user)
+    db.flush()
+    db.add_all(
+        [
+            Connection(requester_id=user.id, addressee_id=owner.id, status="accepted"),
+            ListShare(list_id=gift_list.id, user_id=user.id),
+        ]
+    )
+    db.flush()
+    return SimpleNamespace(
+        user=user, headers={"Authorization": f"Bearer {create_access_token(user)}"}
+    )
+
+
+@pytest.fixture
+def multi(db, member_user, admin_user, admin_headers, shared_list):
+    card = Gift(list_id=shared_list.id, name="Gift card", is_multiple=True)
+    db.add(card)
+    db.flush()
+    return SimpleNamespace(
+        list=shared_list,
+        gift=card,
+        a=SimpleNamespace(user=admin_user, headers=admin_headers),
+        b=_viewer(db, member_user, shared_list, "b@test.com", "B"),
+        c=_viewer(db, member_user, shared_list, "c@test.com", "C"),
+    )
+
+
+def _url(world, suffix=""):
+    return f"/lists/{world.list.id}/gifts/{world.gift.id}{suffix}"
+
+
+def _as_seen_by(client, world, viewer):
+    detail = client.get(f"/lists/{world.list.id}", headers=viewer.headers).json()
+    return next(g for g in detail["gifts"] if g["id"] == world.gift.id)
+
+
+def test_an_owner_can_mark_a_gift_multiple_and_unmark_it(client, member_headers, sample_list, db):
+    created = client.post(
+        f"/lists/{sample_list.id}/gifts",
+        headers=member_headers,
+        json={"name": "Gift card", "is_multiple": True},
+    )
+    assert created.status_code == 201
+    assert created.json()["is_multiple"] is True
+
+    detail = client.get(f"/lists/{sample_list.id}", headers=member_headers).json()
+    assert detail["gifts"][0]["is_multiple"] is True
+
+    gift_id = created.json()["id"]
+    unticked = client.put(
+        f"/lists/{sample_list.id}/gifts/{gift_id}",
+        headers=member_headers,
+        json={"is_multiple": False},
+    )
+    assert unticked.status_code == 200
+    assert unticked.json()["is_multiple"] is False
+    detail = client.get(f"/lists/{sample_list.id}", headers=member_headers).json()
+    assert detail["gifts"][0]["is_multiple"] is False
+
+
+def test_a_gift_is_ordinary_unless_marked(client, member_headers, sample_list):
+    created = client.post(
+        f"/lists/{sample_list.id}/gifts", headers=member_headers, json={"name": "Kettle"}
+    )
+    assert created.json()["is_multiple"] is False
+
+
+def test_a_multiple_gift_stays_open_and_shows_only_a_count(client, multi):
+    """Criterion 2: B learns that A claimed, and nothing about A's claim."""
+    assert client.post(_url(multi, "/claim"), headers=multi.a.headers).status_code == 201
+    bought = client.post(
+        _url(multi, "/purchase"), headers=multi.a.headers, json={"amount_paid": "25.00"}
+    )
+    assert bought.status_code == 200
+
+    seen_by_b = _as_seen_by(client, multi, multi.b)
+    assert seen_by_b["is_multiple"] is True
+    assert seen_by_b["claim_count"] == 1
+    assert seen_by_b["claimed_by_me"] is False
+    assert seen_by_b["claimed_at"] is None
+    assert seen_by_b["purchased_at"] is None
+    assert seen_by_b["amount_paid"] is None
+    assert "claimed_by_id" not in seen_by_b
+
+    claimed_by_b = client.post(_url(multi, "/claim"), headers=multi.b.headers)
+    assert claimed_by_b.status_code == 201
+    assert claimed_by_b.json()["claim_count"] == 2
+    assert claimed_by_b.json()["claimed_by_me"] is True
+    assert _as_seen_by(client, multi, multi.a)["claim_count"] == 2
+    assert _as_seen_by(client, multi, multi.b)["claim_count"] == 2
+
+
+def test_a_second_account_cannot_claim_an_ordinary_gift(client, multi, db):
+    multi.gift.is_multiple = False
+    db.flush()
+    assert client.post(_url(multi, "/claim"), headers=multi.a.headers).status_code == 201
+
+    response = client.post(_url(multi, "/claim"), headers=multi.b.headers)
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Gift already claimed."
+
+
+def test_an_account_cannot_claim_a_multiple_gift_twice(client, multi):
+    assert client.post(_url(multi, "/claim"), headers=multi.a.headers).status_code == 201
+
+    response = client.post(_url(multi, "/claim"), headers=multi.a.headers)
+    assert response.status_code == 409
+    assert response.json()["detail"] == "You have already claimed this gift."
+
+
+def test_unclaiming_a_multiple_gift_leaves_the_other_claim_alone(client, multi, db):
+    """Criterion 6: every claim action acts on the caller's own claim."""
+    client.post(_url(multi, "/claim"), headers=multi.a.headers)
+    client.post(_url(multi, "/claim"), headers=multi.b.headers)
+    client.post(_url(multi, "/purchase"), headers=multi.b.headers, json={"amount_paid": "40.00"})
+
+    # A ticking and unticking bought never touches B's claim.
+    client.post(_url(multi, "/purchase"), headers=multi.a.headers, json={"amount_paid": "10.00"})
+    client.delete(_url(multi, "/purchase"), headers=multi.a.headers)
+
+    released = client.delete(_url(multi, "/claim"), headers=multi.a.headers)
+    assert released.status_code == 200
+    assert released.json()["claim_count"] == 1
+    assert released.json()["claimed_by_me"] is False
+
+    seen_by_b = _as_seen_by(client, multi, multi.b)
+    assert seen_by_b["claim_count"] == 1
+    assert seen_by_b["claimed_by_me"] is True
+    assert seen_by_b["purchased_at"] is not None
+    assert seen_by_b["amount_paid"] == "40.00"
+
+    db.expire_all()
+    claims = db.query(Claim).filter_by(gift_id=multi.gift.id).all()
+    assert [c.user_id for c in claims] == [multi.b.user.id]
+
+
+def test_unmarking_a_claimed_multiple_gift_keeps_its_claims_and_closes_it(
+    client, member_headers, multi, db
+):
+    """Criterion 7: the owner's answer never depends on the claims, the claims
+    stand, and nobody new can claim."""
+    client.post(_url(multi, "/claim"), headers=multi.a.headers)
+    client.post(_url(multi, "/claim"), headers=multi.b.headers)
+    unclaimed = Gift(list_id=multi.list.id, name="Plain")
+    db.add(unclaimed)
+    db.flush()
+
+    unmarked = client.put(_url(multi), headers=member_headers, json={"is_multiple": False})
+    untouched = client.put(
+        f"/lists/{multi.list.id}/gifts/{unclaimed.id}",
+        headers=member_headers,
+        json={"is_multiple": False},
+    )
+    assert unmarked.status_code == 200
+    assert set(unmarked.json()) == set(untouched.json())
+
+    db.expire_all()
+    assert db.query(Claim).filter_by(gift_id=multi.gift.id).count() == 2
+
+    refused = client.post(_url(multi, "/claim"), headers=multi.c.headers)
+    assert refused.status_code == 409
+    seen_by_c = _as_seen_by(client, multi, multi.c)
+    assert seen_by_c["claim_count"] == 2
+    assert seen_by_c["claimed_by_me"] is False
+    assert seen_by_c["is_multiple"] is False
+
+
+def test_marking_a_claimed_ordinary_gift_multiple_opens_it(client, member_headers, multi, db):
+    """Criterion 8."""
+    multi.gift.is_multiple = False
+    db.flush()
+    client.post(_url(multi, "/claim"), headers=multi.a.headers)
+
+    assert (
+        client.put(_url(multi), headers=member_headers, json={"is_multiple": True}).status_code
+        == 200
+    )
+
+    assert client.post(_url(multi, "/claim"), headers=multi.b.headers).status_code == 201
+
+
+def test_claimed_count_counts_claimed_gifts_not_claims(client, multi, db):
+    """Criterion 10: one multiple gift claimed three times, nine unclaimed."""
+    db.add_all([Gift(list_id=multi.list.id, name=f"Unclaimed {i}") for i in range(9)])
+    db.flush()
+    for viewer in (multi.a, multi.b, multi.c):
+        assert client.post(_url(multi, "/claim"), headers=viewer.headers).status_code == 201
+
+    rows = client.get("/lists?filter=shared", headers=multi.c.headers).json()
+    row = next(r for r in rows if r["id"] == multi.list.id)
+    assert row["gift_count"] == 10
+    assert row["claimed_count"] == 1
+    assert row["my_unpurchased_claim_count"] == 1
+
+
+def test_each_claimers_folder_tab_shows_and_counts_only_their_own_claim(client, multi, db):
+    """Criterion 11, the folder half; the occasion half is in test_claims.py."""
+    from app.models.folder import Folder
+    from app.models.folder_item import FolderItem
+
+    folders = {}
+    for viewer, amount in ((multi.a, "25.00"), (multi.b, "40.00")):
+        folder = Folder(name="Shopping", owner_id=viewer.user.id)
+        db.add(folder)
+        db.flush()
+        db.add(FolderItem(folder_id=folder.id, list_id=multi.list.id))
+        db.flush()
+        folders[viewer.user.id] = folder
+        client.post(_url(multi, "/claim"), headers=viewer.headers)
+        client.post(_url(multi, "/purchase"), headers=viewer.headers, json={"amount_paid": amount})
+
+    for viewer, amount in ((multi.a, "25.00"), (multi.b, "40.00")):
+        tab = client.get(
+            f"/folders/{folders[viewer.user.id].id}/shopping", headers=viewer.headers
+        ).json()
+        assert [(item["gift_id"], item["amount_paid"]) for item in tab["items"]] == [
+            (multi.gift.id, amount)
+        ]
+        assert tab["budget"]["spent"] == amount
+        assert tab["budget"]["total_count"] == 1

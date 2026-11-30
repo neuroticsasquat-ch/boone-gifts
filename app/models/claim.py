@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import ForeignKey, Numeric, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, Numeric, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -22,20 +22,40 @@ class Claim(Base):
     when someone revokes a share or archives an occasion is worse than no
     budget. Filing is resolved when the claim is made (NEU-1269); every claim
     written here files under null.
+
+    A gift holds one claim per account, and an ordinary gift holds one claim in
+    all; a multiple gift may hold several (NEU-2662, ADR 0018). Both rules are
+    constraints rather than service checks, because the database is what decides
+    a claim race: `uq_claims_gift_user` stops an account claiming a gift twice,
+    and the partial index `uq_claims_gift_exclusive` stops two exclusive claims
+    standing on one gift.
     """
 
     __tablename__ = "claims"
-    __table_args__ = (UniqueConstraint("gift_id", name="uq_claims_gift"),)
+    __table_args__ = (
+        UniqueConstraint("gift_id", "user_id", name="uq_claims_gift_user"),
+        Index(
+            "uq_claims_gift_exclusive",
+            "gift_id",
+            unique=True,
+            sqlite_where=text("is_exclusive"),
+            postgresql_where=text("is_exclusive"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    # Unique, so one gift has at most one claimer — today's behaviour exactly.
-    # Splitting the cost between two claimers would relax this constraint
-    # rather than need a different shape.
+    # Not unique on its own: a multiple gift may carry a claim from each of
+    # several accounts. Uniqueness is per account, and — through the partial
+    # index above — per gift only among exclusive claims.
     gift_id: Mapped[int] = mapped_column(ForeignKey("gifts.id"))
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     occasion_id: Mapped[int | None] = mapped_column(
         ForeignKey("occasions.id"), default=None, index=True
     )
+    # True when the gift was ordinary at the moment of claiming. It records how
+    # the claim was made, not what the gift is now: the owner may change the
+    # setting later, and a claim's meaning is not rewritten by that (ADR 0018).
+    is_exclusive: Mapped[bool] = mapped_column()
     claimed_at: Mapped[datetime] = mapped_column()
     purchased_at: Mapped[datetime | None] = mapped_column(default=None)
     # What the *claimer* spent, as opposed to `gifts.price`, which is the

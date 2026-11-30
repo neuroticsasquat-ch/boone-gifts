@@ -286,7 +286,7 @@ describe("Gift list item responsive layout", () => {
   const viewerListWithGift = {
     ...viewerListDetail,
     gifts: [
-      { id: 10, name: "Viewer Gift", description: "Viewer description", url: null, price: "15.00", claimed_by_id: null },
+      { id: 10, name: "Viewer Gift", description: "Viewer description", url: null, price: "15.00", is_multiple: false, claim_count: 0, claimed_by_me: false },
     ],
   };
 
@@ -379,7 +379,7 @@ describe("Gift list item responsive layout", () => {
       http.get(`${API}/lists/1`, () =>
         HttpResponse.json({
           ...viewerListDetail,
-          gifts: [{ id: 10, name: "Short Price Gift", description: null, url: null, price: "19.5", claimed_by_id: null }],
+          gifts: [{ id: 10, name: "Short Price Gift", description: null, url: null, price: "19.5", is_multiple: false, claim_count: 0, claimed_by_me: false }],
         }),
       ),
       http.get(`${API}/connections`, () => HttpResponse.json([])),
@@ -1079,7 +1079,9 @@ describe("ListDetail — recording what a purchase cost", () => {
     description: null,
     url: null,
     price: "39.00",
-    claimed_by_id: 2,
+    is_multiple: false,
+    claim_count: 1,
+    claimed_by_me: true,
     claimed_at: "2026-01-02",
     purchased_at: null,
     amount_paid: null,
@@ -1264,7 +1266,7 @@ describe("ListDetail — recording what a purchase cost", () => {
   });
 
   it("offers no purchase control on a gift somebody else claimed", async () => {
-    serveViewerList({ ...myClaim, claimed_by_id: 3 });
+    serveViewerList({ ...myClaim, claimed_by_me: false, claimed_at: null });
     renderListDetail(viewerToken);
 
     expect(await screen.findByText("Taken")).toBeInTheDocument();
@@ -1376,7 +1378,9 @@ describe("ListDetail — filing a claim under an occasion", () => {
     description: null,
     url: null,
     price: "39.00",
-    claimed_by_id: null,
+    is_multiple: false,
+    claim_count: 0,
+    claimed_by_me: false,
     claimed_at: null,
     purchased_at: null,
     amount_paid: null,
@@ -1428,7 +1432,7 @@ describe("ListDetail — filing a claim under an occasion", () => {
     server.use(
       http.post(`${API}/lists/1/gifts/10/claim`, async ({ request }) => {
         posted(await request.text());
-        return HttpResponse.json({ ...unclaimed, claimed_by_id: 2, claimed_at: "2026-01-02" });
+        return HttpResponse.json({ ...unclaimed, claim_count: 1, claimed_by_me: true, claimed_at: "2026-01-02" });
       }),
     );
     return posted;
@@ -1623,7 +1627,7 @@ describe("ListDetail — filing a claim under an occasion", () => {
 
 describe("ListDetail — the gift filter and sort live in the URL", () => {
   const priced = (overrides: Record<string, unknown>) => ({
-    id: 10, name: "A gift", description: null, url: null, price: "10.00", claimed_by_id: null, ...overrides,
+    id: 10, name: "A gift", description: null, url: null, price: "10.00", is_multiple: false, claim_count: 0, claimed_by_me: false, ...overrides,
   });
 
   function serveList(list: Record<string, unknown>) {
@@ -1643,7 +1647,7 @@ describe("ListDetail — the gift filter and sort live in the URL", () => {
       ...viewerListDetail,
       gifts: [
         priced({ id: 10, name: "Still free" }),
-        priced({ id: 11, name: "Already taken", claimed_by_id: 3 }),
+        priced({ id: 11, name: "Already taken", claim_count: 1 }),
       ],
     });
 
@@ -1843,5 +1847,175 @@ describe("ListDetail — the sharing modal lives at ?share=open", () => {
     await screen.findByText("My Wishlist");
     expect(await screen.findByText("address: /lists/1")).toBeInTheDocument();
     expect(sharingModal()).not.toBeInTheDocument();
+  });
+});
+
+describe("ListDetail — multiple gifts (NEU-2662)", () => {
+  const LINE = "More than one person can give this";
+
+  const gift = (overrides: Record<string, unknown>) => ({
+    id: 10, name: "Gift card", description: null, url: null, price: null,
+    is_multiple: true, claim_count: 0, claimed_by_me: false,
+    claimed_at: null, purchased_at: null, amount_paid: null,
+    created_at: "2026-01-01", updated_at: "2026-01-01",
+    ...overrides,
+  });
+
+  function serveList(list: Record<string, unknown>) {
+    server.use(
+      http.get(`${API}/lists/1`, () => HttpResponse.json(list)),
+      http.get(`${API}/connections`, () => HttpResponse.json([])),
+      http.get(`${API}/lists/1/shares`, () => HttpResponse.json([])),
+      http.get(`${API}/lists/1/families`, () => HttpResponse.json([])),
+      http.get(`${API}/folders`, () => HttpResponse.json([])),
+      http.get(`${API}/folders/for-list/1`, () => HttpResponse.json([])),
+    );
+  }
+
+  async function rowFor(name: string) {
+    return (await screen.findByText(name)).closest("li") as HTMLElement;
+  }
+
+  it("lets the owner mark a new gift as multiple", async () => {
+    serveList(ownerListDetail);
+    const posted = vi.fn();
+    server.use(
+      http.post(`${API}/lists/1/gifts`, async ({ request }) => {
+        posted(await request.json());
+        return HttpResponse.json({ id: 10 }, { status: 201 });
+      }),
+    );
+    renderListDetail(ownerToken);
+
+    await userEvent.click(await screen.findByText("Add a gift"));
+    await userEvent.type(screen.getByLabelText("Name *"), "Gift card");
+    await userEvent.click(screen.getByRole("checkbox", { name: LINE }));
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    await waitFor(() => expect(posted).toHaveBeenCalled());
+    expect(posted.mock.calls[0][0]).toMatchObject({ name: "Gift card", is_multiple: true });
+  });
+
+  it("shows the owner the line, and sends an untick on edit as an explicit false", async () => {
+    serveList({
+      ...ownerListDetail,
+      gifts: [{ id: 10, name: "Gift card", description: null, url: null, price: null, is_multiple: true }],
+    });
+    const put = vi.fn();
+    server.use(
+      http.put(`${API}/lists/1/gifts/10`, async ({ request }) => {
+        put(await request.json());
+        return HttpResponse.json({ id: 10 });
+      }),
+    );
+    renderListDetail(ownerToken);
+
+    const row = await rowFor("Gift card");
+    expect(within(row).getByText(LINE)).toBeInTheDocument();
+    // Nothing about claims, ever, on the owner's row.
+    expect(within(row).queryByText(/Claimed/)).not.toBeInTheDocument();
+
+    await userEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    const checkbox = screen.getByRole("checkbox", { name: LINE });
+    expect(checkbox).toBeChecked();
+    await userEvent.click(checkbox);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(put).toHaveBeenCalled());
+    expect(put.mock.calls[0][0]).toMatchObject({ is_multiple: false });
+  });
+
+  it("keeps offering a multiple gift others have claimed, with its count", async () => {
+    serveList({ ...viewerListDetail, gifts: [gift({ claim_count: 2 })] });
+    renderListDetail(viewerToken);
+
+    const row = await rowFor("Gift card");
+    expect(within(row).getByText(LINE)).toBeInTheDocument();
+    expect(within(row).getByText("Claimed 2 times")).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "I'll get this" })).toBeInTheDocument();
+    expect(within(row).queryByText("Taken")).not.toBeInTheDocument();
+  });
+
+  it("offers a multiple gift someone else claimed once, counted once", async () => {
+    serveList({ ...viewerListDetail, gifts: [gift({ claim_count: 1 })] });
+    renderListDetail(viewerToken);
+
+    const row = await rowFor("Gift card");
+    expect(within(row).getByText("Claimed 1 time")).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "I'll get this" })).toBeInTheDocument();
+  });
+
+  it("shows my own claim on a multiple gift as mine, counted", async () => {
+    serveList({
+      ...viewerListDetail,
+      gifts: [gift({ claim_count: 1, claimed_by_me: true, claimed_at: "2026-01-02" })],
+    });
+    renderListDetail(viewerToken);
+
+    const row = await rowFor("Gift card");
+    expect(within(row).getByText("✓ Yours")).toBeInTheDocument();
+    expect(within(row).getByText("Claimed 1 time")).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "I'll get this" })).not.toBeInTheDocument();
+  });
+
+  it("shows an unclaimed multiple gift with the line and no count", async () => {
+    serveList({ ...viewerListDetail, gifts: [gift({})] });
+    renderListDetail(viewerToken);
+
+    const row = await rowFor("Gift card");
+    expect(within(row).getByText(LINE)).toBeInTheDocument();
+    expect(within(row).queryByText(/Claimed/)).not.toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "I'll get this" })).toBeInTheDocument();
+  });
+
+  it("shows an unmarked gift holding two claims as taken, still counted", async () => {
+    serveList({ ...viewerListDetail, gifts: [gift({ is_multiple: false, claim_count: 2 })] });
+    renderListDetail(viewerToken);
+
+    const row = await rowFor("Gift card");
+    expect(within(row).getByText("Taken")).toBeInTheDocument();
+    expect(within(row).getByText("Claimed 2 times")).toBeInTheDocument();
+    expect(within(row).queryByText(LINE)).not.toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "I'll get this" })).not.toBeInTheDocument();
+  });
+
+  it("shows a claimed ordinary gift as taken, with no count", async () => {
+    serveList({ ...viewerListDetail, gifts: [gift({ is_multiple: false, claim_count: 1 })] });
+    renderListDetail(viewerToken);
+
+    const row = await rowFor("Gift card");
+    expect(within(row).getByText("Taken")).toBeInTheDocument();
+    expect(within(row).queryByText(/Claimed/)).not.toBeInTheDocument();
+  });
+
+  // Criterion 12.
+  it("keeps a multiple gift others claimed under Still available until I claim it", async () => {
+    serveList({
+      ...viewerListDetail,
+      gifts: [
+        gift({ id: 10, name: "Open card", claim_count: 2 }),
+        gift({ id: 11, name: "My card", claim_count: 2, claimed_by_me: true, claimed_at: "2026-01-02" }),
+        gift({ id: 12, name: "Closed kettle", is_multiple: false, claim_count: 1 }),
+      ],
+    });
+    renderListDetail(viewerToken, { entries: ["/lists/1?filter=available"] });
+
+    expect(await screen.findByText("Open card")).toBeInTheDocument();
+    expect(screen.queryByText("My card")).not.toBeInTheDocument();
+    expect(screen.queryByText("Closed kettle")).not.toBeInTheDocument();
+  });
+
+  it("lists a multiple gift I claimed under I'm getting", async () => {
+    serveList({
+      ...viewerListDetail,
+      gifts: [
+        gift({ id: 10, name: "Open card", claim_count: 2 }),
+        gift({ id: 11, name: "My card", claim_count: 2, claimed_by_me: true, claimed_at: "2026-01-02" }),
+      ],
+    });
+    renderListDetail(viewerToken, { entries: ["/lists/1?filter=mine"] });
+
+    expect(await screen.findByText("My card")).toBeInTheDocument();
+    expect(screen.queryByText("Open card")).not.toBeInTheDocument();
   });
 });

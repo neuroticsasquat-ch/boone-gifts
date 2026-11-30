@@ -103,7 +103,7 @@ def test_family_member_can_claim(client, matrix):
         headers=_headers(matrix.b),
     )
     assert resp.status_code == 201
-    assert resp.json()["claimed_by_id"] == matrix.b.id
+    assert resp.json()["claimed_by_me"] is True
 
 
 def test_ungranted_family_member_cannot_claim(client, matrix):
@@ -130,7 +130,8 @@ def test_owner_sees_no_claim_info_after_family_claim(client, matrix):
     resp = client.get(f"/lists/{matrix.list_id}", headers=_headers(matrix.a))
     assert resp.status_code == 200
     gift = resp.json()["gifts"][0]
-    assert "claimed_by_id" not in gift  # GiftOwnerRead omits claim fields
+    assert "claim_count" not in gift  # GiftOwnerRead omits claim fields
+    assert "claimed_by_me" not in gift
 
 
 def test_users_share_access_unchanged_by_grants(db, matrix):
