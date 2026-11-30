@@ -13,6 +13,9 @@ under [Frontend](#frontend). Conventions, commands, and architecture live in
 | **List** | A gift list owned by exactly one account | `lists` |
 | **Gift** | An item on a list. Carries the owner's asking price and whether it is a *multiple gift*, and nothing about who has claimed it | `gifts` |
 | **Multiple gift** | A gift its owner has marked as welcome from more than one giver — a gift card, say. It stays open to claim after it is claimed; an ordinary gift closes at its first claim. The mark is the owner's own setting, so the owner sees it; the claims it lets in are as hidden from them as any other | `gifts.is_multiple` |
+| **Section** | A named group of gifts on one list, made by the list's owner — "Books", "For the kitchen". A gift is in one section or in none. Names are unique within a list, ignoring case. Not a page region: "section" for a part of a screen is ordinary English, and this is the list's own | `list_sections`, `gifts.section_id` |
+| **Unsectioned gift** | A gift in no section. Unsectioned gifts come first on the list, under no heading | `gifts.section_id` is null |
+| **Arrangement** | How a list reads: the order of its sections, and the order of the gifts within each section and among the unsectioned. Set by the owner and by nobody else, and seen by everyone the list is shared with. Not a *sort*, which is one viewer's passing preference | `list_sections.position`, `gifts.position` |
 | **Claim** | One account's private intent to buy a gift, with what it cost. Invisible to the list's owner. An account holds at most one per gift. An ordinary gift takes no claim once it holds one; a *multiple gift* takes one per account | `claims` |
 | **Claim count** | How many claims a gift holds. The only thing a viewer learns about a claim that is not theirs — never who made it, whether it is bought, or what was paid. Never shown to the owner | computed, `app/schemas/gift_list.py` |
 | **Amount paid** | What the *claimer* spent. Distinct from `gifts.price`, the owner's asking price, which every viewer sees | `claims.amount_paid` |
@@ -132,6 +135,14 @@ vacated by the rename precisely so the family concept could claim it.
     the claims it holds — refusing would disclose them, which invariant 1 forbids. Claims already
     made stand either way; a gift that is no longer multiple takes no new claim while it holds any.
 
+12. **A list's arrangement is its owner's, and every gift has exactly one place in it.** A gift is
+    in one *section* or in none; the unsectioned gifts come first and carry no heading. Only the
+    owner changes the arrangement, and everyone the list is shared with reads the same one. Nothing
+    about a claim ever moves a gift, so the order a list reads in discloses nothing (invariant 1).
+    Deleting a section never deletes a gift: its gifts become unsectioned. An arrangement is saved
+    whole, and one written from a page that had not seen every gift and section on the list is
+    refused rather than merged ([ADR 0019](docs/adr/0019-a-lists-arrangement-is-the-owners-and-is-written-whole.md)).
+
 ## Frontend
 
 The vocabulary the UI uses, and which module owns each concept. A term the backend table above
@@ -161,6 +172,8 @@ apart from the backend's invariants ("invariant 1").
 | **Archive prompt** | *Archive prompt* above. Asked of the occasion's creator or an organizer of its family, in the banner that already carries connection requests and family invites. Names the occasion and its family and nothing else | `components/ActionableBanner.tsx` |
 | **Claim** / "I'll get this" | *Claim* above; "I'll get this" is how the UI offers one | `pages/list-detail/GiftsTab.tsx` |
 | **Multiple gift** / "More than one person can give this" | *Multiple gift* above. Said in the same words to the owner who marks it and to every viewer of it, claimed or not — and never with "get", which on the claim button means *buy*. A viewer also sees its *claim count* ("Claimed 2 times") and keeps the claim button until they have claimed it themselves | `pages/list-detail/GiftsTab.tsx` |
+| **Section** / "No section" | *Section* above. On my own list a heading carries its rename and delete, and a grip to drag it by; on a list shared with me it is a heading and nothing more, shown only while a gift sits under it. "No section" is the gift form's word for an *unsectioned gift* — it is a choice in a picker, never a heading | `pages/list-detail/GiftsTab.tsx` |
+| **Arrangement** / "List order" | *Arrangement* above. My own list always shows it, and every gift and section is dragged by a visible grip; there is no sort on that page. On a list shared with me it is the default, called "List order" in the sort control; a price sort reorders gifts inside each section and leaves the sections where the owner put them | `pages/list-detail/GiftsTab.tsx` |
 | **My shopping** | Everything *I* have claimed within one occasion or one folder — what I still have to buy, what I bought, and what I paid — grouped by **giftee**, with a group for every giftee in scope even when I have claimed nothing for them yet. Never anyone else's, in any aggregate | `components/MyShopping.tsx` |
 | **Giftee** | *Giftee* above — the person a shopping group is about. Named by the person alone, with the keeper added only when two groups would otherwise read the same | `lib/giftees.ts`, `components/MyShopping.tsx` |
 | **Account person** | *Account person* above; a list can be marked as being for one | `components/ListForFields.tsx` |
