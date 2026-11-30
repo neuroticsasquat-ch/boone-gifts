@@ -33,7 +33,8 @@ def test_create_gift(db):
     assert gift.description == "A good book"
     assert gift.url == "https://example.com/book"
     assert gift.price == Decimal("19.99")
-    assert gift.claim is None
+    assert gift.claims == []
+    assert gift.is_multiple is False
     assert gift.created_at is not None
     assert gift.updated_at is not None
 
@@ -73,11 +74,12 @@ def test_claim_gift(db):
     db.add(gift)
     db.flush()
 
-    assert gift.claim is None
+    assert gift.claims == []
 
-    db.add(Claim(gift_id=gift.id, user_id=claimer.id, claimed_at=datetime.now(UTC)))
+    db.add(
+        Claim(is_exclusive=True, gift_id=gift.id, user_id=claimer.id, claimed_at=datetime.now(UTC))
+    )
     db.flush()
     db.refresh(gift)
 
-    assert gift.claim is not None
-    assert gift.claim.user_id == claimer.id
+    assert [claim.user_id for claim in gift.claims] == [claimer.id]

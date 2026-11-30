@@ -19,6 +19,7 @@ def create_gift(request: GiftCreate, gift_list: OwnedList, db: DbSession):
         description=request.description,
         url=request.url,
         price=request.price,
+        is_multiple=request.is_multiple,
     )
 
 
@@ -75,8 +76,10 @@ def claim_gift(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN) from None
     except NotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND) from None
-    except ConflictError:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT) from None
+    except ConflictError as e:
+        # The detail tells "somebody else has it" apart from "you already have
+        # it", which a multiple gift makes possible (NEU-2662).
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
 
 
 @router.delete("/{gift_id}/claim", response_model=GiftRead)

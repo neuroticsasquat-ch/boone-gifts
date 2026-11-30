@@ -20,6 +20,7 @@ def _claimed_gift(
     db.add(gift)
     db.flush()
     claim = Claim(
+        is_exclusive=True,
         gift_id=gift.id,
         user_id=claimer.id,
         claimed_at=datetime.now(UTC),

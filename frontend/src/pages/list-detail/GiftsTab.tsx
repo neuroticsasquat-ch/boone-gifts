@@ -25,15 +25,39 @@ interface GiftsTabProps {
   list: GiftListDetailOwner | GiftListDetailViewer;
   listId: number;
   isOwner: boolean;
-  userId: number;
   queryClient: ReturnType<typeof useQueryClient>;
 }
 
-export function GiftsTab({ list, listId, isOwner, userId, queryClient }: GiftsTabProps) {
+export function GiftsTab({ list, listId, isOwner, queryClient }: GiftsTabProps) {
   if (isOwner) {
     return <OwnerGifts list={list as GiftListDetailOwner} listId={listId} queryClient={queryClient} />;
   }
-  return <ViewerGifts list={list as GiftListDetailViewer} listId={listId} queryClient={queryClient} userId={userId} />;
+  return <ViewerGifts list={list as GiftListDetailViewer} listId={listId} queryClient={queryClient} />;
+}
+
+/** A gift is **open to me** when I hold no claim on it and it either has no
+ * claims or is a multiple gift (`CONTEXT.md`). The "Still available" filter and
+ * the row's claim button both ask this one question, so they cannot disagree. */
+function isOpenToMe(gift: Gift): boolean {
+  return !gift.claimed_by_me && (gift.claim_count === 0 || gift.is_multiple);
+}
+
+/** The claim count as the row says it, or null when it says nothing. Shown on a
+ * multiple gift once it holds a claim, and on any gift holding two or more — a
+ * gift unmarked after it was claimed several times, whose claimers should not be
+ * left guessing why it now reads "Taken". The viewer's own claim is counted. */
+function claimCountText(gift: Gift): string | null {
+  if (gift.claim_count === 0) return null;
+  if (!gift.is_multiple && gift.claim_count < 2) return null;
+  return gift.claim_count === 1 ? "Claimed 1 time" : `Claimed ${gift.claim_count} times`;
+}
+
+/** Said in the same words to the owner who set it and to every viewer, claimed
+ * or not — and never with "get", which on the claim button means *buy*. */
+const MULTIPLE_GIFT_LINE = "More than one person can give this";
+
+function MultipleGiftLine() {
+  return <p className="text-xs text-blue-700 mt-0.5">{MULTIPLE_GIFT_LINE}</p>;
 }
 
 // --- Owner Gifts ---
@@ -102,12 +126,10 @@ function ViewerGifts({
   list,
   listId,
   queryClient,
-  userId,
 }: {
   list: GiftListDetailViewer;
   listId: number;
   queryClient: ReturnType<typeof useQueryClient>;
-  userId: number;
 }) {
   const [giftFilter, setGiftFilter] = useEnumSearchParam<GiftFilter>("filter", {
     mode: "replace",
@@ -122,8 +144,8 @@ function ViewerGifts({
 
   const filteredGifts = useMemo(() => {
     let gifts = list.gifts;
-    if (giftFilter === "available") gifts = gifts.filter((g) => g.claimed_by_id === null);
-    if (giftFilter === "mine") gifts = gifts.filter((g) => g.claimed_by_id === userId);
+    if (giftFilter === "available") gifts = gifts.filter(isOpenToMe);
+    if (giftFilter === "mine") gifts = gifts.filter((g) => g.claimed_by_me);
 
     if (giftSort === "price_asc") {
       gifts = [...gifts].sort((a, b) => {
@@ -139,7 +161,7 @@ function ViewerGifts({
       });
     }
     return gifts;
-  }, [list.gifts, giftFilter, giftSort, userId]);
+  }, [list.gifts, giftFilter, giftSort]);
 
   return (
     <>
@@ -180,7 +202,6 @@ function ViewerGifts({
                 gift={gift}
                 listId={listId}
                 queryClient={queryClient}
-                userId={userId}
                 isArchived={list.is_archived}
                 candidates={list.claim_candidates}
                 options={list.claim_options}
@@ -228,6 +249,7 @@ function AddGiftForm({
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [price, setPrice] = useState("");
+  const [isMultiple, setIsMultiple] = useState(false);
   const [isFetching, setIsFetching] = useState(false);
   const urlDebounce = useTimeout();
   const fetchIdRef = useRef(0);
@@ -236,7 +258,7 @@ function AddGiftForm({
   const priceRef = useRef("");
 
   const mutation = useMutation({
-    mutationFn: (data: { name: string; description?: string; url?: string; price?: string }) =>
+    mutationFn: (data: { name: string; description?: string; url?: string; price?: string; is_multiple: boolean }) =>
       createGift(listId, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["list", listId] });
@@ -245,6 +267,7 @@ function AddGiftForm({
       setName("");
       setDescription("");
       setPrice("");
+      setIsMultiple(false);
       nameRef.current = "";
       descriptionRef.current = "";
       priceRef.current = "";
@@ -299,6 +322,7 @@ function AddGiftForm({
       description: description || undefined,
       url: url || undefined,
       price: price || undefined,
+      is_multiple: isMultiple,
     });
   }
 
@@ -307,6 +331,7 @@ function AddGiftForm({
     updateName("");
     updateDescription("");
     updatePrice("");
+    setIsMultiple(false);
     urlDebounce.clear();
     setIsFetching(false);
   }
@@ -378,6 +403,8 @@ function AddGiftForm({
             />
           </label>
 
+          <MultipleGiftCheckbox checked={isMultiple} onChange={setIsMultiple} />
+
           {/* Row 4: Buttons */}
           <div className="flex gap-2">
             <button
@@ -419,7 +446,10 @@ function OwnerGiftRow({
 
   return (
     <li className="flex flex-col gap-2 px-4 py-3 md:flex-row md:items-center md:justify-between">
-      <GiftInfo name={gift.name} description={gift.description} url={gift.url} price={gift.price} />
+      <div className="min-w-0 md:flex-1">
+        <GiftInfo name={gift.name} description={gift.description} url={gift.url} price={gift.price} />
+        {gift.is_multiple && <MultipleGiftLine />}
+      </div>
       <div className="flex items-center justify-between md:justify-end gap-2 shrink-0 md:ml-4">
         {priceText && <span className="text-sm text-gray-500 md:hidden">{priceText}</span>}
         <div className="flex gap-2 ml-auto md:ml-0">
@@ -451,9 +481,10 @@ function EditGiftRow({
   const [description, setDescription] = useState(gift.description ?? "");
   const [url, setUrl] = useState(gift.url ?? "");
   const [price, setPrice] = useState(gift.price ?? "");
+  const [isMultiple, setIsMultiple] = useState(gift.is_multiple);
 
   const mutation = useMutation({
-    mutationFn: (data: { name?: string; description?: string; url?: string; price?: string }) =>
+    mutationFn: (data: { name?: string; description?: string; url?: string; price?: string; is_multiple: boolean }) =>
       updateGift(listId, gift.id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["list", listId] });
@@ -469,6 +500,9 @@ function EditGiftRow({
       description: description || undefined,
       url: url || undefined,
       price: price || undefined,
+      // Always sent, so unticking is a write rather than an omission the
+      // server would read as "leave it alone".
+      is_multiple: isMultiple,
     });
   }
 
@@ -523,6 +557,8 @@ function EditGiftRow({
           />
         </label>
 
+        <MultipleGiftCheckbox checked={isMultiple} onChange={setIsMultiple} />
+
         {/* Row 4: Buttons */}
         <div className="flex gap-2">
           <button
@@ -542,6 +578,22 @@ function EditGiftRow({
         </div>
       </form>
     </li>
+  );
+}
+
+/** The owner's setting on the add and edit forms. It never asks about claims:
+ * the owner may change it either way at any time (ADR 0018). */
+function MultipleGiftCheckbox({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="flex items-center gap-2 text-sm text-gray-700">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="h-4 w-4 rounded border-gray-300 text-blue-600"
+      />
+      {MULTIPLE_GIFT_LINE}
+    </label>
   );
 }
 
@@ -598,7 +650,6 @@ function ViewerGiftRow({
   gift,
   listId,
   queryClient,
-  userId,
   isArchived,
   candidates,
   options,
@@ -606,7 +657,6 @@ function ViewerGiftRow({
   gift: Gift;
   listId: number;
   queryClient: ReturnType<typeof useQueryClient>;
-  userId: number;
   isArchived: boolean;
   candidates: ClaimOccasion[];
   options: ClaimOccasion[];
@@ -656,9 +706,12 @@ function ViewerGiftRow({
 
   const isPending = claimMutation.isPending || unclaimMutation.isPending;
 
-  const isMine = gift.claimed_by_id === userId;
-  const isTaken = gift.claimed_by_id !== null && !isMine;
-  const isAvailable = gift.claimed_by_id === null;
+  // Three states, from the viewer's own claim and the gift's count alone: the
+  // payload says nothing else about anyone else's claim (NEU-2662).
+  const isMine = gift.claimed_by_me;
+  const isAvailable = isOpenToMe(gift);
+  const isTaken = !isMine && !isAvailable;
+  const countText = claimCountText(gift);
 
   // Unclaiming a plain claim is one click from undone and invisible to
   // everybody, so it asks nothing. Unclaiming a *purchased* one destroys the
@@ -712,6 +765,8 @@ function ViewerGiftRow({
         </div>
       </div>
       {priceText && <p className="text-xs text-gray-400 mt-0.5">{priceText}</p>}
+      {gift.is_multiple && <MultipleGiftLine />}
+      {countText && <p className="text-xs text-gray-500 mt-0.5">{countText}</p>}
       {/* Gated on `mustAsk` as well as `choosing`: a refetch — including the one
           the 400 handler fires — can drop the candidates below two while the
           picker is open, and a picker with nothing left to choose strands the

@@ -11,6 +11,7 @@ from app.schemas.gift_list import (
     GiftListRead,
     GiftListUpdate,
     GiftListViewerRead,
+    GiftRead,
 )
 
 # --- recipient_name normalization ---
@@ -91,16 +92,16 @@ def _row(gifts):
     )
 
 
-def _gift(user_id=None, purchased=False):
-    claim = (
-        None
-        if user_id is None
-        else SimpleNamespace(
-            user_id=user_id,
-            purchased_at=datetime(2026, 1, 2) if purchased else None,
-        )
+def _claim(user_id, purchased=False):
+    return SimpleNamespace(
+        user_id=user_id,
+        purchased_at=datetime(2026, 1, 2) if purchased else None,
     )
-    return SimpleNamespace(claim=claim)
+
+
+def _gift(user_id=None, purchased=False):
+    """A gift holding one claim, or none when `user_id` is None."""
+    return SimpleNamespace(claims=[] if user_id is None else [_claim(user_id, purchased)])
 
 
 @pytest.mark.parametrize("schema", [GiftListRead, GiftListDetailOwner, GiftListDetailViewer])
@@ -170,3 +171,71 @@ def test_a_mapping_that_omits_the_count_is_refused():
     # Stating it is fine: the caller has taken responsibility for the number.
     read = GiftListViewerRead.model_validate(stated | {"my_unpurchased_claim_count": 2})
     assert read.my_unpurchased_claim_count == 2
+
+
+# --- multiple gifts (NEU-2662) ---
+
+
+def test_claimed_count_counts_gifts_not_claims():
+    """A multiple gift claimed three times is one claimed gift, so "N of M
+    claimed" can never exceed the gift count."""
+    multiple = SimpleNamespace(claims=[_claim(7), _claim(8), _claim(9)])
+    row = _row([multiple] + [_gift() for _ in range(9)])
+    read = GiftListViewerRead.model_validate(row, context={"viewer_id": 7})
+    assert read.claimed_count == 1
+    assert read.my_unpurchased_claim_count == 1
+
+
+def _orm_gift(claims, is_multiple=True):
+    return SimpleNamespace(
+        id=1,
+        name="Gift card",
+        description=None,
+        url=None,
+        price=None,
+        is_multiple=is_multiple,
+        claims=claims,
+        created_at=datetime(2026, 1, 1),
+        updated_at=datetime(2026, 1, 1),
+    )
+
+
+def _full_claim(user_id, amount=None, purchased=False):
+    return SimpleNamespace(
+        user_id=user_id,
+        occasion_id=None,
+        claimed_at=datetime(2026, 1, 2),
+        purchased_at=datetime(2026, 1, 3) if purchased else None,
+        amount_paid=amount,
+    )
+
+
+def test_gift_read_refuses_to_flatten_without_a_viewer():
+    """Without a viewer it cannot say which claim is theirs, and defaulting
+    would tell every viewer they hold none."""
+    with pytest.raises(ValidationError, match="viewer_id"):
+        GiftRead.model_validate(_orm_gift([_full_claim(7)]))
+
+
+def test_gift_read_carries_only_the_viewers_own_claim():
+    gift = _orm_gift([_full_claim(7, amount=25, purchased=True), _full_claim(8)])
+
+    theirs = GiftRead.model_validate(gift, context={"viewer_id": 9})
+    assert theirs.claim_count == 2
+    assert theirs.claimed_by_me is False
+    assert theirs.claimed_at is None
+    assert theirs.purchased_at is None
+    assert theirs.amount_paid is None
+
+    mine = GiftRead.model_validate(gift, context={"viewer_id": 7})
+    assert mine.claim_count == 2
+    assert mine.claimed_by_me is True
+    assert mine.purchased_at == datetime(2026, 1, 3)
+    assert mine.amount_paid == 25
+
+
+def test_revalidating_a_built_gift_needs_no_viewer():
+    built = GiftRead.model_validate(_orm_gift([_full_claim(7)]), context={"viewer_id": 7})
+    again = GiftRead.model_validate(built)
+    assert again.claimed_by_me is True
+    assert again.claim_count == 1

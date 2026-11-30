@@ -1,12 +1,12 @@
 import { apiClient } from "./client";
 import type { Gift, GiftOwnerView } from "../types";
 
-export async function createGift(listId: number, data: { name: string; description?: string; url?: string; price?: string }): Promise<Gift | GiftOwnerView> {
+export async function createGift(listId: number, data: { name: string; description?: string; url?: string; price?: string; is_multiple?: boolean }): Promise<Gift | GiftOwnerView> {
   const response = await apiClient.post(`/lists/${listId}/gifts`, data);
   return response.data;
 }
 
-export async function updateGift(listId: number, giftId: number, data: { name?: string; description?: string; url?: string; price?: string }): Promise<Gift | GiftOwnerView> {
+export async function updateGift(listId: number, giftId: number, data: { name?: string; description?: string; url?: string; price?: string; is_multiple?: boolean }): Promise<Gift | GiftOwnerView> {
   const response = await apiClient.put(`/lists/${listId}/gifts/${giftId}`, data);
   return response.data;
 }

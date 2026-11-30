@@ -24,23 +24,44 @@ def get_claim(db: Session, claim_id: int) -> Claim | None:
     return db.get(Claim, claim_id)
 
 
-def get_claim_for_gift(db: Session, gift_id: int) -> Claim | None:
-    return db.execute(select(Claim).where(Claim.gift_id == gift_id)).scalar_one_or_none()
+def get_user_claim_for_gift(db: Session, gift_id: int, user_id: int) -> Claim | None:
+    """One account's claim on a gift. There is at most one: `uq_claims_gift_user`."""
+    return db.execute(
+        select(Claim).where(Claim.gift_id == gift_id, Claim.user_id == user_id)
+    ).scalar_one_or_none()
+
+
+def gift_has_claims(db: Session, gift_id: int) -> bool:
+    """Whether anybody at all holds a claim on this gift."""
+    return db.execute(select(Claim.id).where(Claim.gift_id == gift_id).limit(1)).first() is not None
 
 
 def create_claim(
-    db: Session, gift_id: int, user_id: int, occasion_id: int | None = None
+    db: Session,
+    gift_id: int,
+    user_id: int,
+    occasion_id: int | None = None,
+    *,
+    is_exclusive: bool,
 ) -> Claim | None:
-    """Claim a gift, or return None if somebody else got there first.
+    """Claim a gift, or return None if the claim cannot stand.
 
     Claiming is competitive, so the losing caller has to be told apart from an
-    error. `uq_claims_gift` is what actually decides it — checking first and
-    inserting second would leave a window where both callers win.
+    error. The constraints are what actually decide it — checking first and
+    inserting second would leave a window where both callers win (ADR 0018):
+
+    * `uq_claims_gift_exclusive` refuses a second exclusive claim on a gift, so
+      two simultaneous claims on an ordinary gift still produce one winner;
+    * `uq_claims_gift_user` refuses an account's second claim on any gift.
+
+    `is_exclusive` has no default: the caller states whether the gift was
+    ordinary when it was claimed.
     """
     claim = Claim(
         gift_id=gift_id,
         user_id=user_id,
         occasion_id=occasion_id,
+        is_exclusive=is_exclusive,
         claimed_at=datetime.now(UTC),
     )
     try:

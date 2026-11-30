@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ForeignKey, Numeric, String, func
+from sqlalchemy import Boolean, ForeignKey, Numeric, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -22,12 +22,17 @@ class Gift(Base):
     # The *owner's* asking price, public to everyone who can see the list. What
     # a claimer actually spent is `claims.amount_paid`, and is private to them.
     price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), default=None)
+    # The owner's setting: a multiple gift stays open to claim after it is
+    # claimed (NEU-2662). It is not claim state — the owner sets it and reads it
+    # back — and changing it never consults the claims the gift holds.
+    is_multiple: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
     # There is deliberately no claim state on this row (ADR 0003) — it is the
-    # row the list's owner reads. The claim hangs off it instead, and only
-    # viewer-facing schemas ever look through this relationship.
-    claim: Mapped[Claim | None] = relationship(
-        "Claim", lazy="selectin", uselist=False, cascade="all, delete-orphan"
+    # row the list's owner reads. The claims hang off it instead, and only
+    # viewer-facing schemas ever look through this relationship. A list, since
+    # a multiple gift may hold several (ADR 0018).
+    claims: Mapped[list[Claim]] = relationship(
+        "Claim", lazy="selectin", cascade="all, delete-orphan"
     )

@@ -86,6 +86,7 @@ def _mkgift(db, gift_list, name="Socks"):
 
 def _mkclaim(db, gift, claimer, occasion=None):
     claim = Claim(
+        is_exclusive=True,
         gift_id=gift.id,
         user_id=claimer.id,
         occasion_id=occasion.id if occasion else None,
@@ -575,7 +576,10 @@ def test_the_viewer_detail_hides_another_viewers_filing(client, db, world):
 
     data = client.get(f"/lists/{world.list.id}", headers=_auth(other)).json()
     gift = data["gifts"][0]
-    assert gift["claimed_by_id"] == world.claimer.id
+    # The other viewer learns that a claim exists, and nothing about whose.
+    assert gift["claim_count"] == 1
+    assert gift["claimed_by_me"] is False
+    assert "claimed_by_id" not in gift
     assert "occasion_id" not in gift
 
 
@@ -586,3 +590,29 @@ def test_the_owner_detail_still_carries_no_claim_state(client, db, world):
     gift = data["gifts"][0]
     assert "occasion_id" not in gift
     assert "claimed_by_id" not in gift
+
+
+def test_each_claimer_files_their_own_claim_on_a_multiple_gift(client, db, world):
+    """NEU-2662 criterion 11, the occasion half. Two family members claim the
+    same multiple gift; each one's occasion tab shows their own claim, filed
+    under the one active occasion, and their rollup counts only what they paid.
+    The folder half is in test_gifts.py."""
+    other = _mkuser(db, "other@test.com", "Other")
+    db.add(FamilyMember(family_id=world.boones.id, user_id=other.id, role="member"))
+    world.gift.is_multiple = True
+    db.flush()
+    url = f"/lists/{world.list.id}/gifts/{world.gift.id}"
+
+    for claimer, amount in ((world.claimer, "25.00"), (other, "40.00")):
+        claimed = client.post(f"{url}/claim", headers=_auth(claimer))
+        assert claimed.status_code == 201
+        assert claimed.json()["occasion_id"] == world.xmas.id
+        client.post(f"{url}/purchase", headers=_auth(claimer), json={"amount_paid": amount})
+
+    for claimer, amount in ((world.claimer, "25.00"), (other, "40.00")):
+        tab = client.get(f"/occasions/{world.xmas.id}/shopping", headers=_auth(claimer)).json()
+        assert [(item["gift_id"], item["amount_paid"]) for item in tab["items"]] == [
+            (world.gift.id, amount)
+        ]
+        assert tab["budget"]["spent"] == amount
+        assert tab["budget"]["bought_count"] == 1

@@ -69,6 +69,7 @@ def _claim(db, gift_list, claimer, name, occasion=None, purchased_at=None, amoun
     db.add(gift)
     db.flush()
     claim = Claim(
+        is_exclusive=True,
         gift_id=gift.id,
         user_id=claimer.id,
         occasion_id=occasion.id if occasion is not None else None,

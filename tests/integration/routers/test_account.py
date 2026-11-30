@@ -343,7 +343,11 @@ def test_deleting_a_person_leaves_the_list_and_its_gifts_intact(
     share = ListShare(list_id=gift_list.id, user_id=admin_user.id)
     db.add_all([gift, share])
     db.flush()
-    db.add(Claim(gift_id=gift.id, user_id=admin_user.id, claimed_at=datetime.now(UTC)))
+    db.add(
+        Claim(
+            is_exclusive=True, gift_id=gift.id, user_id=admin_user.id, claimed_at=datetime.now(UTC)
+        )
+    )
     db.flush()
 
     _put(
@@ -358,8 +362,7 @@ def test_deleting_a_person_leaves_the_list_and_its_gifts_intact(
     surviving = db.get(Gift, gift.id)
     assert surviving is not None
     # No claim is ever released by this ticket.
-    assert surviving.claim is not None
-    assert surviving.claim.user_id == admin_user.id
+    assert [claim.user_id for claim in surviving.claims] == [admin_user.id]
     assert db.get(ListShare, share.id) is not None
 
 

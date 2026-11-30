@@ -93,8 +93,18 @@ def _seed_cross_artifacts(db, user_a, user_b):
     db.flush()
     db.add_all(
         [
-            Claim(gift_id=gift_a.id, user_id=user_b.id, claimed_at=datetime.now(UTC)),
-            Claim(gift_id=gift_b.id, user_id=user_a.id, claimed_at=datetime.now(UTC)),
+            Claim(
+                is_exclusive=True,
+                gift_id=gift_a.id,
+                user_id=user_b.id,
+                claimed_at=datetime.now(UTC),
+            ),
+            Claim(
+                is_exclusive=True,
+                gift_id=gift_b.id,
+                user_id=user_a.id,
+                claimed_at=datetime.now(UTC),
+            ),
         ]
     )
     db.flush()
@@ -822,6 +832,7 @@ def test_third_party_not_affected_when_still_has_access(
     db.flush()
     db.add(
         Claim(
+            is_exclusive=True,
             gift_id=gift_a_for_d.id,
             user_id=third_user.id,
             claimed_at=datetime.now(UTC),
