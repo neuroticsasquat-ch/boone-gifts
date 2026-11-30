@@ -11,8 +11,10 @@ under [Frontend](#frontend). Conventions, commands, and architecture live in
 |---|---|---|
 | **Account** | One login. The unit of identity everywhere: one family member, one connection, one claimer | `users` |
 | **List** | A gift list owned by exactly one account | `lists` |
-| **Gift** | An item on a list. Carries the owner's asking price, and nothing about who has claimed it | `gifts` |
-| **Claim** | One account's private intent to buy a gift, with what it cost. Invisible to the list's owner | `claims` |
+| **Gift** | An item on a list. Carries the owner's asking price and whether it is a *multiple gift*, and nothing about who has claimed it | `gifts` |
+| **Multiple gift** | A gift its owner has marked as welcome from more than one giver — a gift card, say. It stays open to claim after it is claimed; an ordinary gift closes at its first claim. The mark is the owner's own setting, so the owner sees it; the claims it lets in are as hidden from them as any other | `gifts.is_multiple` |
+| **Claim** | One account's private intent to buy a gift, with what it cost. Invisible to the list's owner. An account holds at most one per gift: an ordinary gift holds one in all, a *multiple gift* one per account | `claims` |
+| **Claim count** | How many claims a gift holds. The only thing a viewer learns about a claim that is not theirs — never who made it, whether it is bought, or what was paid. Never shown to the owner | computed, `app/schemas/gift_list.py` |
 | **Amount paid** | What the *claimer* spent. Distinct from `gifts.price`, the owner's asking price, which every viewer sees | `claims.amount_paid` |
 | **Connection** | An accepted relationship between two accounts. A prerequisite for a direct share — **not** itself a grant of visibility | `connections` |
 | **Direct share** | A grant of one list to one account | `list_shares` |
@@ -121,6 +123,15 @@ vacated by the rename precisely so the family concept could claim it.
     names; a recipient renamed on a list is *not* followed — the old row survives as an empty,
     labelled group until its user removes it.
 
+11. **A viewer learns one thing about a claim that is not theirs: that it exists.** A gift on a list
+    shared with them carries its *claim count* and the viewer's own claim, and nothing else — not
+    the other claimers, not whether they have bought, not what they paid. An ordinary gift holds at
+    most one claim and a *multiple gift* at most one per account, and the database decides both, so
+    a claim race still has exactly one winner ([ADR 0018](docs/adr/0018-a-claim-records-whether-it-is-exclusive.md)).
+    The owner may mark or unmark a gift as multiple at any time, and the answer never depends on
+    the claims it holds — refusing would disclose them, which invariant 1 forbids. Claims already
+    made stand either way; a gift that is no longer multiple takes no new claim while it holds any.
+
 ## Frontend
 
 The vocabulary the UI uses, and which module owns each concept. A term the backend table above
@@ -149,6 +160,7 @@ apart from the backend's invariants ("invariant 1").
 | **Occasion strip** | The row of occasion cards at the top of `/lists`: every non-archived occasion in every family I belong to, most recently active first, four at a time. Absent entirely when I have none. Carries no money | `pages/lists/OccasionStrip.tsx` |
 | **Archive prompt** | *Archive prompt* above. Asked of the occasion's creator or an organizer of its family, in the banner that already carries connection requests and family invites. Names the occasion and its family and nothing else | `components/ActionableBanner.tsx` |
 | **Claim** / "I'll get this" | *Claim* above; "I'll get this" is how the UI offers one | `pages/list-detail/GiftsTab.tsx` |
+| **Multiple gift** / "More than one person can give this" | *Multiple gift* above. Said in the same words to the owner who marks it and to every viewer of it, claimed or not — and never with "get", which on the claim button means *buy*. A viewer also sees its *claim count* ("Claimed 2 times") and keeps the claim button until they have claimed it themselves | `pages/list-detail/GiftsTab.tsx` |
 | **My shopping** | Everything *I* have claimed within one occasion or one folder — what I still have to buy, what I bought, and what I paid — grouped by **giftee**, with a group for every giftee in scope even when I have claimed nothing for them yet. Never anyone else's, in any aggregate | `components/MyShopping.tsx` |
 | **Giftee** | *Giftee* above — the person a shopping group is about. Named by the person alone, with the keeper added only when two groups would otherwise read the same | `lib/giftees.ts`, `components/MyShopping.tsx` |
 | **Account person** | *Account person* above; a list can be marked as being for one | `components/ListForFields.tsx` |
@@ -175,7 +187,9 @@ behaviour).
 
 2. **Owners are blind to claims, and no user sees another's.** No screen, count, badge, or error
    message may reveal claim state on a list the viewer owns — including the revoke-a-share dialog,
-   which offers a choice without naming gifts, claimers, or counts. The **My shopping** tabs are the
+   which offers a choice without naming gifts, claimers, or counts. On a list shared with me, the
+   most I learn about anyone else's claim is that it exists: "Taken", or a claim count, never a
+   name, a purchase or an amount (invariant 11). The **My shopping** tabs are the
    same rule seen from the other side: they show only the viewer's own claims, and no endpoint
    behind them takes a parameter that could widen that. The rule holds across an account switch
    and not only per request: the client's query cache is dropped whenever the viewer changes, so

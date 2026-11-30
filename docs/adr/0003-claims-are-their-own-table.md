@@ -2,6 +2,8 @@
 
 **Status:** Accepted (2026-09-08)
 **Project:** [BG: Shopping Lists](https://linear.app/neuroticsasquatch/project/bg-shopping-lists-6fdd1e4a3cc1)
+**Amended by:** [ADR 0018](0018-a-claim-records-whether-it-is-exclusive.md) — `unique (gift_id)` is
+replaced, so a *multiple gift* can hold one claim per account.
 
 ## Context
 
