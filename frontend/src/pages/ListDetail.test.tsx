@@ -2430,3 +2430,79 @@ describe("ListDetail — the list total (NEU-2665)", () => {
     expect(screen.queryByText(/without a price/)).not.toBeInTheDocument();
   });
 });
+
+describe("ListDetail — editing a gift clears what the owner empties", () => {
+  // The server leaves an omitted field alone, so an emptied field has to be
+  // sent as null, or the old value survives the save.
+  function serveGift(overrides: Record<string, unknown>) {
+    server.use(
+      http.get(`${API}/lists/1`, () =>
+        HttpResponse.json({
+          ...ownerListDetail,
+          gifts: [{
+            id: 10, name: "Kettle", description: "Stovetop, not electric", url: "https://example.com/kettle",
+            price: "30.00", is_multiple: false, created_at: "2026-01-01", updated_at: "2026-01-01", ...overrides,
+          }],
+        }),
+      ),
+      http.get(`${API}/connections`, () => HttpResponse.json([])),
+      http.get(`${API}/lists/1/shares`, () => HttpResponse.json([])),
+      http.get(`${API}/lists/1/families`, () => HttpResponse.json([])),
+      http.get(`${API}/folders`, () => HttpResponse.json([])),
+      http.get(`${API}/folders/for-list/1`, () => HttpResponse.json([])),
+    );
+  }
+
+  async function editKettle() {
+    const put = vi.fn();
+    server.use(
+      http.put(`${API}/lists/1/gifts/10`, async ({ request }) => {
+        put(await request.json());
+        return HttpResponse.json({ id: 10 });
+      }),
+    );
+    const row = (await screen.findByText("Kettle")).closest("li") as HTMLElement;
+    await userEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    return put;
+  }
+
+  it("sends an emptied description and URL as null", async () => {
+    serveGift({});
+    renderListDetail(ownerToken);
+    const put = await editKettle();
+
+    await userEvent.clear(screen.getByLabelText("Description"));
+    await userEvent.clear(screen.getByLabelText("URL"));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(put).toHaveBeenCalled());
+    expect(put.mock.calls[0][0]).toMatchObject({ description: null, url: null });
+  });
+
+  it("sends a whitespace-only description as null", async () => {
+    serveGift({});
+    renderListDetail(ownerToken);
+    const put = await editKettle();
+
+    await userEvent.clear(screen.getByLabelText("Description"));
+    await userEvent.type(screen.getByLabelText("Description"), "   ");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(put).toHaveBeenCalled());
+    expect(put.mock.calls[0][0]).toMatchObject({ description: null });
+  });
+
+  it("sends what the owner kept as it stands", async () => {
+    serveGift({});
+    renderListDetail(ownerToken);
+    const put = await editKettle();
+
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(put).toHaveBeenCalled());
+    expect(put.mock.calls[0][0]).toMatchObject({
+      description: "Stovetop, not electric",
+      url: "https://example.com/kettle",
+    });
+  });
+});
