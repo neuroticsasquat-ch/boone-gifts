@@ -219,6 +219,9 @@ def seed(db, password: str) -> None:
                     Claim(
                         gift_id=gift.id,
                         user_id=claimed_by.id,
+                        # As `gifts.service` decides it: a claim on an ordinary
+                        # gift is exclusive (ADR 0018).
+                        is_exclusive=not gift.is_multiple,
                         claimed_at=claimed,
                         purchased_at=claimed if bought is not None else None,
                         amount_paid=bought if bought is not SKIPPED else None,
