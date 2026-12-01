@@ -211,7 +211,13 @@ def _entry_from_list(gift_list: GiftList) -> dict:
         "account_person_id": gift_list.account_person_id,
         "recipient_name": gift_list.recipient_name,
         "list_count": 0,
+        "lists": [],
     }
+
+
+def _list_order(gift_list: dict) -> tuple[str, int]:
+    """A giftee's lists by name (case-insensitive), then id."""
+    return gift_list["name"].casefold(), gift_list["id"]
 
 
 def _giftees_from_lists(
@@ -224,7 +230,12 @@ def _giftees_from_lists(
     """Sources 1 ∪ 2, keyed by giftee key, each counting the distinct lists
     that resolve to it. This is also the set a giftee write is validated
     against (decision 5): the client can only have got a key from this scope's
-    payload, so a miss means the list has since gone."""
+    payload, so a miss means the list has since gone.
+
+    Each entry also names its lists (`id`, `name`), appended in the same loop
+    that counts them so `lists` and `list_count` cannot drift (NEU-2663). A
+    source-2 list the caller can no longer view discloses nothing new: its id
+    and name are already on the caller's own shopping rows."""
     seen: set[int] = set()
     entries: dict[str, dict] = {}
     for gift_list in [
@@ -236,6 +247,9 @@ def _giftees_from_lists(
         seen.add(gift_list.id)
         entry = entries.setdefault(key_for(gift_list), _entry_from_list(gift_list))
         entry["list_count"] += 1
+        entry["lists"].append({"id": gift_list.id, "name": gift_list.name})
+    for entry in entries.values():
+        entry["lists"].sort(key=_list_order)
     return entries
 
 
@@ -270,6 +284,7 @@ def _add_orphaned_rows(
             "account_person_id": budget.account_person_id,
             "recipient_name": budget.recipient_name,
             "list_count": 0,
+            "lists": [],
         }
 
 

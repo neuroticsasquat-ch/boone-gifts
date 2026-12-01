@@ -62,6 +62,13 @@ class BudgetRollup(BaseModel):
     allocation_count: int
 
 
+class GifteeList(BaseModel):
+    """One list a giftee draws on in a scope — what the shopping tab links to."""
+
+    id: int
+    name: str
+
+
 class GifteeRead(BaseModel):
     """One giftee in a scope, as the shopping tab groups by (NEU-1326).
 
@@ -69,7 +76,10 @@ class GifteeRead(BaseModel):
     never reads inside. `keeper` is the owner's name for a `person` or `absent`
     giftee — the account the list is kept on — and null for an `owner`.
     `list_count` is how many lists in scope resolve to this giftee; the client
-    names a row's list only when it is more than one.
+    names a row's list only when it is more than one. `lists` names those
+    lists, by name (case-insensitive) then id, so the card can link to each
+    (NEU-2663); it is empty for a giftee present only through an orphaned
+    budget, and `len(lists) == list_count` always.
 
     Everything here is derived from lists the caller can already view, and the
     rollup counts the caller's own claims alone.
@@ -80,6 +90,7 @@ class GifteeRead(BaseModel):
     name: str
     keeper: str | None
     list_count: int
+    lists: list[GifteeList]
     budget: BudgetRollup
 
 

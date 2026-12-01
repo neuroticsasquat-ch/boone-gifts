@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router";
 import { http, HttpResponse } from "msw";
 import { server } from "../test/mocks/server";
 import { MyShopping } from "./MyShopping";
@@ -54,6 +55,7 @@ function giftee(overrides: Partial<Giftee> = {}): Giftee {
     name: "Jane",
     keeper: null,
     list_count: 1,
+    lists: [{ id: 10, name: "Jane's Wishlist" }],
     budget: budget(),
     ...overrides,
   };
@@ -79,9 +81,16 @@ function renderShopping({
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MyShopping scope={scope} />
+      <MemoryRouter>
+        <MyShopping scope={scope} />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+/** The link to a list, and where it goes. */
+function listHref(scope: HTMLElement, name: string) {
+  return within(scope).getByRole("link", { name }).getAttribute("href");
 }
 
 /** The card a giftee's claims sit in, found by its heading. */
@@ -137,25 +146,84 @@ describe("MyShopping", () => {
     expect(screen.queryByText(/You haven't claimed anything/)).not.toBeInTheDocument();
   });
 
-  // Criterion 20: a row names its list only when its giftee has more than one.
+  // Criterion 20: a row names its list only when its giftee has more than one,
+  // and the name links to that row's own list (NEU-2663 criterion 7).
   it("names a row's list only when the giftee has more than one list", async () => {
     renderShopping({
-      giftees: [giftee({ list_count: 2 })],
+      giftees: [
+        giftee({
+          list_count: 2,
+          lists: [
+            { id: 10, name: "Christmas list" },
+            { id: 11, name: "Stocking list" },
+          ],
+        }),
+      ],
       items: [
         item({ claim_id: 100, list_id: 10, list_name: "Christmas list" }),
-        item({ claim_id: 101, gift_id: 21, list_id: 11, list_name: "Stocking list" }),
+        item({ claim_id: 101, gift_id: 21, name: "Puzzle", list_id: 11, list_name: "Stocking list" }),
       ],
     });
 
-    expect(await screen.findByText("from Christmas list")).toBeInTheDocument();
-    expect(screen.getByText("from Stocking list")).toBeInTheDocument();
+    const skillet = (await screen.findByText("Cast iron skillet")).closest("li")!;
+    const puzzle = screen.getByText("Puzzle").closest("li")!;
+    expect(skillet).toHaveTextContent("from Christmas list");
+    expect(listHref(skillet, "Christmas list")).toBe("/lists/10");
+    expect(puzzle).toHaveTextContent("from Stocking list");
+    expect(listHref(puzzle, "Stocking list")).toBe("/lists/11");
   });
 
   it("leaves the list unnamed on the common one-list giftee", async () => {
     renderShopping();
 
-    expect(await screen.findByText("Cast iron skillet")).toBeInTheDocument();
+    const row = (await screen.findByText("Cast iron skillet")).closest("li")!;
     expect(screen.queryByText(/^from /)).not.toBeInTheDocument();
+    expect(within(row).queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  // NEU-2663 criterion 6: a one-list giftee's card links to that list under
+  // the heading, claimed from or not; the heading itself stays unlinked.
+  it("links a giftee's one list under their heading, with or without claims", async () => {
+    renderShopping({
+      giftees: [
+        giftee({ key: "owner:2", name: "Zed", lists: [{ id: 12, name: "Zed's List" }] }),
+        giftee(),
+      ],
+      items: [item({ giftee_key: "owner:1" })],
+    });
+
+    await screen.findByText("Nothing claimed for Zed yet.");
+    expect(listHref(groupFor("Zed"), "Zed's List")).toBe("/lists/12");
+    expect(listHref(groupFor("Jane"), "Jane's Wishlist")).toBe("/lists/10");
+    expect(within(screen.getByRole("heading", { name: "Jane" })).queryByRole("link")).toBeNull();
+  });
+
+  // NEU-2663 criterion 7: every one of a two-list giftee's lists is linked.
+  it("links each of a giftee's lists under their heading", async () => {
+    renderShopping({
+      giftees: [
+        giftee({
+          list_count: 2,
+          lists: [
+            { id: 10, name: "Christmas list" },
+            { id: 11, name: "Stocking list" },
+          ],
+        }),
+      ],
+      items: [],
+    });
+
+    await screen.findByText("Nothing claimed for Jane yet.");
+    expect(listHref(groupFor("Jane"), "Christmas list")).toBe("/lists/10");
+    expect(listHref(groupFor("Jane"), "Stocking list")).toBe("/lists/11");
+  });
+
+  // NEU-2663 criterion 9: the folder tab links the same way.
+  it("links a folder giftee's list", async () => {
+    renderShopping({ scope: { kind: "folder", id: 5 } });
+
+    await screen.findByRole("heading", { name: "Jane" });
+    expect(listHref(groupFor("Jane"), "Jane's Wishlist")).toBe("/lists/10");
   });
 
   // Criterion 19: two giftees sharing a name are told apart by their keeper, in
@@ -268,7 +336,9 @@ describe("MyShopping", () => {
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        <MyShopping scope={{ kind: "occasion", id: 3 }} />
+        <MemoryRouter>
+          <MyShopping scope={{ kind: "occasion", id: 3 }} />
+        </MemoryRouter>
       </QueryClientProvider>,
     );
 
@@ -303,7 +373,9 @@ describe("MyShopping", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <MyShopping scope={{ kind: "occasion", id: 3 }} />
+        <MemoryRouter>
+          <MyShopping scope={{ kind: "occasion", id: 3 }} />
+        </MemoryRouter>
       </QueryClientProvider>,
     );
 
@@ -529,7 +601,9 @@ describe("MyShopping giftee budgets", () => {
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        <MyShopping scope={{ kind: "occasion", id: 3 }} />
+        <MemoryRouter>
+          <MyShopping scope={{ kind: "occasion", id: 3 }} />
+        </MemoryRouter>
       </QueryClientProvider>,
     );
 
@@ -547,6 +621,8 @@ describe("MyShopping giftee budgets", () => {
     ).toBeInTheDocument();
     expect(body).toEqual({ amount: "150" });
     expect(reads).toBe(1);
+    // NEU-2663 criterion 11: the block the write returns keeps the card's links.
+    expect(listHref(groupFor("Jane"), "Jane's Wishlist")).toBe("/lists/10");
   });
 
   it("removes a giftee budget through the giftee endpoint", async () => {
@@ -568,6 +644,7 @@ describe("MyShopping giftee budgets", () => {
 
     await waitFor(() => expect(called).toBe(true));
     expect(await screen.findByText("0 of 1 bought", { selector: "div.rounded-lg.bg-white.px-4 p" })).toBeInTheDocument();
+    expect(listHref(groupFor("Jane"), "Jane's Wishlist")).toBe("/lists/10");
   });
 
   it("writes a folder giftee's budget to the folder endpoint", async () => {

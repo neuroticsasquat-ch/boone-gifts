@@ -368,6 +368,10 @@ def test_the_giftee_budget_block_never_names_the_owners_own_list(
         _assert_blind(response.json()["giftees"])
         _assert_blind(response.json()["budget"])
         assert [g["key"] for g in response.json()["giftees"]] == [f"owner:{admin_user.id}"]
+        # The links a card carries (NEU-2663) name the admin's list, never mine.
+        assert [g["lists"] for g in response.json()["giftees"]] == [
+            [{"id": admins.id, "name": "Admin's List"}]
+        ]
     # And a budget on the owner's own list cannot be set: it is not a giftee.
     assert (
         client.put(

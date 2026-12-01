@@ -165,6 +165,7 @@ def test_shopping_carries_giftees_and_every_item_names_one(
             "name": "Other",
             "keeper": None,
             "list_count": 1,
+            "lists": [{"id": gl.id, "name": "Other's List"}],
             "budget": {
                 "amount": None,
                 "spent": "0.00",
@@ -204,11 +205,19 @@ def test_giftees_are_the_union_of_three_sources(
 
     assert set(_keys(payload)) == {key_for(visible), key_for(claimed), key_for(budgeted)}
     assert _giftee(payload, key_for(visible))["list_count"] == 1
+    assert _giftee(payload, key_for(visible))["lists"] == [
+        {"id": visible.id, "name": "Nothing claimed yet"}
+    ]
     assert _giftee(payload, key_for(claimed))["budget"]["total_count"] == 1
+    # A list I claimed from still names itself after it stops being shared.
+    assert _giftee(payload, key_for(claimed))["lists"] == [
+        {"id": claimed.id, "name": "Claimed then unshared"}
+    ]
     orphan = _giftee(payload, key_for(budgeted))
     assert orphan["name"] == "Gran"
     assert orphan["keeper"] == "Other"
     assert orphan["list_count"] == 0
+    assert orphan["lists"] == []
     assert orphan["budget"]["amount"] == "40.00"
     assert payload["budget"]["allocated"] == "40.00"
 
@@ -233,11 +242,14 @@ def test_lists_agreeing_on_the_triple_are_one_giftee(
 ):
     """Two unmarked lists by one owner are one giftee; two lists one keeper
     keeps for "Beth" are one; "Beth" kept by two owners is two; a list marked
-    for an account person is keyed on the person, not the owner."""
-    _list(db, other, "Other's Christmas", occasion=occasion)
-    _list(db, other, "Other's Stocking", occasion=occasion)
+    for an account person is keyed on the person, not the owner. Each giftee
+    names its lists by name, ignoring case, then id (NEU-2663)."""
+    # Created out of name order, and differing in case, so the order asserted
+    # below is by name, ignoring case — not by id, not by code point.
+    stocking = _list(db, other, "Other's Stocking", occasion=occasion)
+    christmas = _list(db, other, "other's christmas", occasion=occasion)
     beth_a = _list(db, other, "Beth 1", occasion=occasion, recipient_name="Beth")
-    _list(db, other, "Beth 2", occasion=occasion, recipient_name="Beth")
+    beth_b = _list(db, other, "Beth 2", occasion=occasion, recipient_name="Beth")
     beth_by_jane = _list(db, jane, "Beth 3", occasion=occasion, recipient_name="Beth")
     jane.is_shared_account = True
     gran = AccountPerson(user_id=jane.id, name="Gran", position=0)
@@ -255,12 +267,17 @@ def test_lists_agreeing_on_the_triple_are_one_giftee(
         f"person:{gran.id}",
     }
     assert by_key[f"owner:{other.id}"]["list_count"] == 2
+    assert by_key[f"owner:{other.id}"]["lists"] == [
+        {"id": christmas.id, "name": "other's christmas"},
+        {"id": stocking.id, "name": "Other's Stocking"},
+    ]
     assert by_key[key_for(beth_a)] == {
         "key": key_for(beth_a),
         "kind": "absent",
         "name": "Beth",
         "keeper": "Other",
         "list_count": 2,
+        "lists": [{"id": beth_a.id, "name": "Beth 1"}, {"id": beth_b.id, "name": "Beth 2"}],
         "budget": by_key[key_for(beth_a)]["budget"],
     }
     assert by_key[key_for(beth_by_jane)]["keeper"] == "Jane"
@@ -308,6 +325,8 @@ def test_put_creates_the_row_and_answers_with_the_block(
     assert block["budget"]["amount"] is None
     assert block["budget"]["target"] == "150.00"
     assert block["budget"]["remaining"] == "150.00"
+    # A budget write must not strip the card's links (NEU-2663).
+    assert _giftee(block, key_for(gl))["lists"] == [{"id": gl.id, "name": "Other's List"}]
     assert _giftee(block, key_for(gl))["budget"] == {
         "amount": "150.00",
         "spent": "0.00",
@@ -349,6 +368,7 @@ def test_delete_answers_with_the_block(client, db, member_headers, occasion, oth
     assert response.status_code == 200
     block = response.json()
     assert _giftee(block, key_for(gl))["budget"]["amount"] is None
+    assert _giftee(block, key_for(gl))["lists"] == [{"id": gl.id, "name": "Other's List"}]
     assert block["budget"]["allocated"] == "0.00"
     assert block["budget"]["allocation_count"] == 0
     assert block["budget"]["target"] is None
@@ -448,12 +468,14 @@ def test_folder_scope_hits_the_folder_path(client, db, member_user, member_heade
     assert put.status_code == 200
     assert put.json()["budget"]["allocated"] == "60.00"
     assert _giftee(put.json(), key_for(gl))["budget"]["amount"] == "60.00"
+    assert _giftee(put.json(), key_for(gl))["lists"] == [{"id": gl.id, "name": "Other's List"}]
 
     cleared = client.delete(
         f"/folders/{folder.id}/giftees/{key_for(gl)}/budget", headers=member_headers
     )
     assert cleared.status_code == 200
     assert cleared.json()["budget"]["allocated"] == "0.00"
+    assert _giftee(cleared.json(), key_for(gl))["lists"] == [{"id": gl.id, "name": "Other's List"}]
     assert (
         client.delete(
             f"/folders/{folder.id}/giftees/{key_for(gl)}/budget", headers=member_headers
