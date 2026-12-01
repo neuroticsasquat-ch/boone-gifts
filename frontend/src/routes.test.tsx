@@ -98,6 +98,7 @@ describe("routes", () => {
           owner_id: 1,
           owner_name: "Tom Boone",
           is_archived: false,
+          sections: [],
           gifts: [],
           created_at: "2026-01-01T00:00:00Z",
           updated_at: "2026-01-01T00:00:00Z",
