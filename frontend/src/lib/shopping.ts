@@ -1,3 +1,6 @@
+import { getFolderShopping } from "../api/folders";
+import { getOccasionShopping } from "../api/occasions";
+
 /**
  * What bounds a shopping tab, and where its payload lives in the query cache.
  *
@@ -18,8 +21,27 @@ export type ShoppingScope =
   | { kind: "occasion"; id: number }
   | { kind: "folder"; id: number };
 
+/** The prefix every scope's entry sits under — what a change that may move
+ *  *any* scope's figures invalidates. The list page is the case: a claim or a
+ *  purchase there can move every occasion and folder that list reaches, and
+ *  working out which would restate the server's scoping here (NEU-2664). */
+export function allShoppingKey() {
+  return ["shopping"];
+}
+
 /** The cache entry holding a scope's whole shopping payload — the claims and
  *  the budget line above them, which arrive together and must agree. */
 export function shoppingKey(scope: ShoppingScope) {
-  return ["shopping", scope.kind, scope.id];
+  return [...allShoppingKey(), scope.kind, scope.id];
+}
+
+/** The whole query for a scope's payload — its key and the fetcher behind it —
+ *  so the tab and the list page's budget card read one cache entry through one
+ *  request and cannot drift apart on either (NEU-2664). */
+export function shoppingQuery(scope: ShoppingScope) {
+  return {
+    queryKey: shoppingKey(scope),
+    queryFn: () =>
+      scope.kind === "occasion" ? getOccasionShopping(scope.id) : getFolderShopping(scope.id),
+  };
 }

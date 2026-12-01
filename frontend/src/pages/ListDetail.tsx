@@ -20,6 +20,7 @@ import { ListSharingModal } from "../components/ListSharingModal";
 import { GiftsTab } from "./list-detail/GiftsTab";
 import { SharingSummary } from "./list-detail/SharingSummary";
 import { FolderPicker } from "./list-detail/FolderPicker";
+import { GifteeBudgets } from "./list-detail/GifteeBudgets";
 import { attributionFor, isKeptForAbsentPerson, recipientLabel, recipientNameOf } from "../lib/attribution";
 import { ListForFields } from "../components/ListForFields";
 import {
@@ -172,6 +173,11 @@ export function ListDetail() {
           onClose={() => setFoldersOpen(false)}
         />
       )}
+
+      {/* What the viewer means to spend on this list's person, where they decide
+          what to claim (NEU-2664). Never the owner's: they cannot claim here, and
+          their page asks for no shopping payload. */}
+      {!isOwner && <GifteeBudgets list={list as GiftListDetailViewer} />}
 
       {/* The gifts are the page. */}
       <GiftsTab list={list} listId={listId} isOwner={isOwner} queryClient={queryClient} />

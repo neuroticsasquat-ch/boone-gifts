@@ -2079,3 +2079,195 @@ describe("ListDetail — multiple gifts (NEU-2662)", () => {
     expect(screen.queryByText("Open card")).not.toBeInTheDocument();
   });
 });
+
+describe("ListDetail — my budget for the list's person (NEU-2664)", () => {
+  const christmas = {
+    id: 3,
+    name: "Christmas 2026",
+    is_archived: false,
+    family: { id: 1, name: "Boone Family" },
+  };
+  const christmasFolder = {
+    id: 5,
+    name: "Christmas shopping",
+    description: null,
+    owner_id: 2,
+    is_archived: false,
+    created_at: "2026-01-01",
+    updated_at: "2026-01-01",
+  };
+
+  /** What the server knows about the viewer's one claim, moved by the page's
+   *  own controls so the shopping payload answers with the figures they made. */
+  function shoppingWorld() {
+    const state = { claimed: false, bought: false, paid: null as string | null };
+
+    function rollup() {
+      return {
+        amount: null,
+        spent: state.bought && state.paid !== null ? state.paid : "0.00",
+        remaining: null,
+        bought_count: state.bought ? 1 : 0,
+        total_count: state.claimed ? 1 : 0,
+        unpriced_count: state.bought && state.paid === null ? 1 : 0,
+        allocated: "0.00",
+        unallocated: null,
+        target: null,
+        allocation_count: 0,
+      };
+    }
+
+    function gift() {
+      return {
+        id: 10,
+        name: "Cast iron skillet",
+        description: null,
+        url: null,
+        price: "39.00",
+        is_multiple: false,
+        claim_count: state.claimed ? 1 : 0,
+        claimed_by_me: state.claimed,
+        claimed_at: state.claimed ? "2026-01-02" : null,
+        purchased_at: state.bought ? "2026-01-03" : null,
+        amount_paid: state.paid,
+        created_at: "2026-01-01",
+        updated_at: "2026-01-01",
+      };
+    }
+
+    const shopping = () =>
+      HttpResponse.json({
+        budget: rollup(),
+        giftees: [
+          {
+            key: "owner:1",
+            kind: "owner",
+            name: "Owner",
+            keeper: null,
+            list_count: 1,
+            lists: [{ id: 1, name: "My Wishlist" }],
+            budget: rollup(),
+          },
+        ],
+        items: [],
+      });
+
+    server.use(
+      http.get(`${API}/lists/1`, () =>
+        HttpResponse.json({
+          ...viewerListDetail,
+          gifts: [gift()],
+          claim_candidates: [christmas],
+          claim_options: [christmas],
+        }),
+      ),
+      http.get(`${API}/connections`, () => HttpResponse.json([])),
+      http.get(`${API}/occasions/3/shopping`, shopping),
+      http.get(`${API}/folders/5/shopping`, shopping),
+      http.post(`${API}/lists/1/gifts/10/claim`, () => {
+        state.claimed = true;
+        return HttpResponse.json(gift());
+      }),
+      http.post(`${API}/lists/1/gifts/10/purchase`, async ({ request }) => {
+        const body = await request.text();
+        state.bought = true;
+        if (body) state.paid = JSON.parse(body).amount_paid;
+        return HttpResponse.json(gift());
+      }),
+      http.delete(`${API}/lists/1/gifts/10/purchase`, () => {
+        state.bought = false;
+        return HttpResponse.json(gift());
+      }),
+    );
+    return state;
+  }
+
+  async function findCard() {
+    const heading = await screen.findByRole("heading", { name: "Your budget for Owner" });
+    return heading.closest("section") as HTMLElement;
+  }
+
+  it("moves the line's figures as the page claims, buys and unticks", async () => {
+    shoppingWorld();
+    renderListDetail(viewerToken);
+
+    const card = await findCard();
+    expect(within(card).getByRole("link", { name: "Boone Family · Christmas 2026" })).toBeInTheDocument();
+    expect(await within(card).findByText("0 of 0 bought")).toBeInTheDocument();
+
+    await userEvent.click(await screen.findByRole("button", { name: "I'll get this" }));
+    expect(await within(card).findByText("0 of 1 bought")).toBeInTheDocument();
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Bought" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "What did you pay?" }), "25");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await within(card).findByText("$25.00 spent · no budget set")).toBeInTheDocument();
+    expect(within(card).getByText("1 of 1 bought")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("checkbox", { name: "Bought" }));
+    expect(await within(card).findByText("$0.00 spent · no budget set")).toBeInTheDocument();
+    expect(within(card).getByText("0 of 1 bought")).toBeInTheDocument();
+  });
+
+  it("adds a folder's line when the list joins it, and drops it when it leaves", async () => {
+    shoppingWorld();
+    let memberOf: number[] = [];
+    server.use(
+      http.get(`${API}/folders`, () => HttpResponse.json([christmasFolder])),
+      http.get(`${API}/folders/for-list/1`, () => HttpResponse.json(memberOf)),
+      http.post(`${API}/folders/5/items`, () => {
+        memberOf = [5];
+        return HttpResponse.json({}, { status: 201 });
+      }),
+      http.delete(`${API}/folders/5/items/1`, () => {
+        memberOf = [];
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    renderListDetail(viewerToken);
+
+    const card = await findCard();
+    expect(within(card).queryByRole("link", { name: "Christmas shopping" })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Add to a folder…" }));
+    const picker = screen.getByRole("region", { name: "Add to a folder" });
+    await userEvent.click(await within(picker).findByRole("checkbox", { name: /christmas shopping/i }));
+    expect(await within(card).findByRole("link", { name: "Christmas shopping" })).toHaveAttribute(
+      "href",
+      "/folders/5?tab=shopping",
+    );
+
+    await userEvent.click(within(picker).getByRole("checkbox", { name: /christmas shopping/i }));
+    await waitFor(() =>
+      expect(within(card).queryByRole("link", { name: "Christmas shopping" })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("gives the owner no budget card, and asks for no shopping payload", async () => {
+    const requested = vi.fn();
+    server.use(
+      http.get(`${API}/lists/1`, () => HttpResponse.json(ownerListDetail)),
+      http.get(`${API}/connections`, () => HttpResponse.json([])),
+      http.get(`${API}/lists/1/shares`, () => HttpResponse.json([])),
+      http.get(`${API}/lists/1/families`, () => HttpResponse.json([])),
+      // A folder of the owner's holds the list: still no card.
+      http.get(`${API}/folders`, () => HttpResponse.json([{ ...christmasFolder, owner_id: 1 }])),
+      http.get(`${API}/folders/for-list/1`, () => HttpResponse.json([5])),
+      http.get(`${API}/occasions/:id/shopping`, () => {
+        requested();
+        return HttpResponse.json({});
+      }),
+      http.get(`${API}/folders/:id/shopping`, () => {
+        requested();
+        return HttpResponse.json({});
+      }),
+    );
+    renderListDetail(ownerToken);
+
+    await screen.findByText("My Wishlist");
+    // The owner's gifts — the page body, below where the card would sit.
+    await screen.findByText("Add a gift");
+    expect(screen.queryByRole("heading", { name: /Your budget/ })).not.toBeInTheDocument();
+    expect(requested).not.toHaveBeenCalled();
+  });
+});

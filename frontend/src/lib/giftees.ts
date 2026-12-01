@@ -77,3 +77,16 @@ export function allocationSentence(count: number): string {
     ? "budget is the sum of 1 person's budget"
     : `budget is the sum of ${count} people's budgets`;
 }
+
+/**
+ * The person a list is for, among a scope's giftees: the one whose `lists`
+ * holds it (NEU-2663). How list detail's budget card finds whose budget line to
+ * show (NEU-2664) — never by name, which two people routinely share, and never
+ * by building a `key`, which stays opaque.
+ *
+ * Undefined when nobody in scope has the list: a share withdrawn since the
+ * page loaded, say.
+ */
+export function gifteeForList(giftees: Giftee[], listId: number): Giftee | undefined {
+  return giftees.find((giftee) => giftee.lists.some((list) => list.id === listId));
+}

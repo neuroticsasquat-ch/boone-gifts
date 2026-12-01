@@ -270,7 +270,9 @@ export function GifteeBudgetLine({
     <BudgetEditor<BudgetBlock>
       scope={scope}
       label={`Budget for ${giftee.name}`}
-      fieldId={`budget-amount-${giftee.key}`}
+      // Scoped as well as keyed: the list page's budget card shows one giftee
+      // once per occasion and folder, and two open editors must not share an id.
+      fieldId={`budget-amount-${scope.kind}-${scope.id}-${giftee.key}`}
       amount={giftee.budget.amount}
       placeholder={hint.placeholder}
       hint={hint.text}
