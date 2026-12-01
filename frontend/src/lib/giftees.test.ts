@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allocationSentence, gifteeLabel, groupByGiftee } from "./giftees";
+import { allocationSentence, gifteeForList, gifteeLabel, groupByGiftee } from "./giftees";
 import type { BudgetRollup, Giftee, ShoppingItem } from "../types";
 
 const rollup: BudgetRollup = {
@@ -112,5 +112,24 @@ describe("allocationSentence", () => {
   it("counts people, singular and plural", () => {
     expect(allocationSentence(1)).toBe("budget is the sum of 1 person's budget");
     expect(allocationSentence(3)).toBe("budget is the sum of 3 people's budgets");
+  });
+});
+
+describe("gifteeForList", () => {
+  it("finds the giftee whose lists hold the list", () => {
+    const jane = giftee({ key: "owner:1", lists: [{ id: 10, name: "Jane's Wishlist" }] });
+    const beth = giftee({
+      key: "absent:2",
+      name: "Beth",
+      lists: [
+        { id: 11, name: "Beth's books" },
+        { id: 12, name: "Beth's toys" },
+      ],
+    });
+    expect(gifteeForList([jane, beth], 12)).toBe(beth);
+  });
+
+  it("finds nobody when no giftee in scope has the list", () => {
+    expect(gifteeForList([giftee({})], 99)).toBeUndefined();
   });
 });

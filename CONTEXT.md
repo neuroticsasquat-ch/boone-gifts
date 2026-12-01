@@ -177,7 +177,7 @@ apart from the backend's invariants ("invariant 1").
 | **My shopping** | Everything *I* have claimed within one occasion or one folder — what I still have to buy, what I bought, and what I paid — grouped by **giftee**, with a group for every giftee in scope even when I have claimed nothing for them yet. Each group names the lists it draws on and leads back to them. Never anyone else's, in any aggregate | `components/MyShopping.tsx` |
 | **Giftee** | *Giftee* above — the person a shopping group is about. Named by the person alone, with the keeper added only when two groups would otherwise read the same | `lib/giftees.ts`, `components/MyShopping.tsx` |
 | **Account person** | *Account person* above; a list can be marked as being for one | `components/ListForFields.tsx` |
-| **Budget** | *Budget* and *Giftee budget* above. Organizers name an occasion and never see any money. An overall I have not set reads as the sum of the split, and says so | `components/BudgetLine.tsx` |
+| **Budget** | *Budget* and *Giftee budget* above. Organizers name an occasion and never see any money. An overall I have not set reads as the sum of the split, and says so. A giftee budget is also shown and set on the page of a list for that giftee, once for each active occasion and each folder it can be held in | `components/BudgetLine.tsx` |
 
 Words the UI must **not** use: "collection" (rejected outright — it reads too close to "connection"),
 "occasion" for a folder (the word is reserved for a family's shared occasion — see

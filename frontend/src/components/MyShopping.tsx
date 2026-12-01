@@ -3,12 +3,10 @@ import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { updateClaim } from "../api/claims";
-import { getFolderShopping } from "../api/folders";
-import { getOccasionShopping } from "../api/occasions";
 import { purchaseGift, unpurchaseGift } from "../api/gifts";
 import { gifteeLabel, groupByGiftee, type GifteeGroup } from "../lib/giftees";
 import { formatMoney } from "../lib/money";
-import { shoppingKey, type ShoppingScope } from "../lib/shopping";
+import { shoppingKey, shoppingQuery, type ShoppingScope } from "../lib/shopping";
 import { BudgetLine, GifteeBudgetLine } from "./BudgetLine";
 import { Spinner } from "./Spinner";
 import type { BudgetRollup, Giftee, ShoppingItem } from "../types";
@@ -37,11 +35,7 @@ const EMPTY: Record<ShoppingScope["kind"], string> = {
 export function MyShopping({ scope }: { scope: ShoppingScope }) {
   const queryClient = useQueryClient();
 
-  const shopping = useQuery({
-    queryKey: shoppingKey(scope),
-    queryFn: () =>
-      scope.kind === "occasion" ? getOccasionShopping(scope.id) : getFolderShopping(scope.id),
-  });
+  const shopping = useQuery(shoppingQuery(scope));
 
   function handleChanged(listId: number) {
     // A purchase moves the budget's `spent` and its counts as well as the row,

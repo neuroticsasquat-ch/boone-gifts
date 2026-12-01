@@ -679,7 +679,10 @@ src/
                      # "Shared with …" line, informational only — the control
                      # that opens the sharing modal is the header bar's
                      # `Sharing…` action), FolderPicker (the header's
-                     # "Add to a folder…", still an inline panel)
+                     # "Add to a folder…", still an inline panel),
+                     # GifteeBudgets (a viewer's "Your budget for {name}"
+                     # card — one giftee budget line per active occasion
+                     # and folder of theirs the list is in)
   lib/               # sharing-summary.ts — "Shared with 2 families and 1 person", said
                      # once for the dialog and the create form both;
                      # list-grouping.ts — how Shared with me subdivides under Group by;
@@ -697,7 +700,8 @@ src/
                      # request-failure.ts — failureMessage, the one place a
                      # transport or server failure becomes text, and null for
                      # "the server answered and rejected you";
-                     # shopping.ts — ShoppingScope and the shoppingKey cache key;
+                     # shopping.ts — ShoppingScope, the shoppingKey cache key,
+                     # shoppingQuery (key + fetcher) and the allShoppingKey prefix;
                      # giftees.ts — how My shopping groups by giftee and labels
                      # each group, and the "sum of N people's budgets" clause
   types/index.ts     # Types mirroring the backend Pydantic schemas
@@ -719,7 +723,7 @@ src/
 | `/lists` | `Lists` | My lists + everything shared with me, under the actionable banner. Header controls: folder filter, sort, group by — held in the URL as `?folder=` · `?sort=` · `?group=`, all `replace` (plus the strip's `?occasions=all`). **Active only** — the archive is its own page, linked at the foot |
 | `/lists/archive` | `ListsArchive` | Archived lists (owned and shared) and archived folders. Read-only: rows link to the detail pages that own unarchive |
 | `/lists/new` | `CreateList` | Also shows "Share with families" checkboxes |
-| `/lists/:id` | `ListDetail` | Owner view or viewer/claimer view. No tab bar: header, then the gifts. Gift `?sort=` (both views) and `?filter=` (viewer only) are `replace`. Owner header carries the sharing summary line (informational) and an action bar holding **Sharing…**, Add to a folder…, Edit, Archive and Delete — the bar collapses to one `Actions` disclosure below `md` (ADR 0016); a viewer's header holds the folder action alone, visible at every width. A read refused or missing (403 or 404) says "This list doesn't exist, or it isn't shared with you." with a back control and no retry; any other failure keeps "Failed to load list." and **Try again** (NEU-2663) |
+| `/lists/:id` | `ListDetail` | Owner view or viewer/claimer view. No tab bar: header, then the gifts. Gift `?sort=` (both views) and `?filter=` (viewer only) are `replace`. Owner header carries the sharing summary line (informational) and an action bar holding **Sharing…**, Add to a folder…, Edit, Archive and Delete — the bar collapses to one `Actions` disclosure below `md` (ADR 0016); a viewer's header holds the folder action alone, visible at every width. A viewer's page carries the **Your budget for {name}** card between header and gifts, when there is an active occasion or a folder of theirs to budget in (NEU-2664). A read refused or missing (403 or 404) says "This list doesn't exist, or it isn't shared with you." with a back control and no retry; any other failure keeps "Failed to load list." and **Try again** (NEU-2663) |
 | `/people` | `People` | The People tab: families, then individuals, under the actionable banner |
 | `/people/:id` | `ConnectionProfile` | |
 | `/people/families/:id` | `FamilyDetail` | Members, **active** occasions, invites, rename, delete, leave |
@@ -990,11 +994,45 @@ viewer's rows beneath that. `lib/giftees.ts` holds the rules:
   agree, and a budget line fetched behind a second request can render a total the list beneath it
   contradicts. A purchase moves `spent` as well as the row, so one invalidation of that key
   refreshes all of it.
-- **The cache key is `lib/shopping.ts`'s `shoppingKey(scope)`, not a literal.** Three components
+- **The cache key is `lib/shopping.ts`'s `shoppingKey(scope)`, not a literal.** Four components
   read and write the entry (`MyShopping` the whole payload, `BudgetLine` its budget half,
-  `GifteeBudgetLine` the budget and giftees halves), and a key restated in a second file is a
-  cache bug waiting to happen. `ShoppingScope` lives there with it —
-  out of the component modules so Fast Refresh keeps working.
+  `GifteeBudgetLine` the budget and giftees halves, and list detail's `GifteeBudgets` — see below),
+  and a key restated in a second file is a cache bug waiting to happen. `shoppingQuery(scope)` is the
+  key and its fetcher together, which both readers use; `allShoppingKey()` is the prefix a change
+  that may move *any* scope invalidates. `ShoppingScope` lives there with it — out of the component
+  modules so Fast Refresh keeps working.
+
+### Budget on the list page
+
+`pages/list-detail/GifteeBudgets.tsx` (NEU-2664) puts the viewer's own giftee budget for the
+person a shared list is *for* on that list's page — a card headed **Your budget for {name}** between
+the header and the gifts, so the budget sits where the viewer decides what to claim.
+
+- **One line per place that budget can live**, in this order: each **active** occasion in the list
+  payload's `claim_options`, as the server sends them, then each **unarchived folder of the
+  viewer's** holding the list, by name (case-insensitive) then id. Archived occasions get no line
+  even when nothing active is left — unlike the claim picker's fallback — or a long-lived list would
+  grow a line per past Christmas. Nowhere to budget means **no card at all**, not an empty one, and
+  no hint.
+- **It reads the shopping payloads, not a new field.** Each line runs `shoppingQuery(scope)` — the
+  tab's own key and fetcher — and finds this list's person as the giftee whose `lists` holds this
+  list (NEU-2663). It then mounts the tab's own `GifteeBudgetLine`, so a budget set here is written
+  into the entry the tab reads, and the reverse, with no reload. The figures are the person's across
+  all their lists in that scope, exactly as on the tab — never this list's alone. A payload that
+  holds nobody for the list (a share withdrawn a moment ago) drops its line.
+- **Folders come from the folder picker's own queries** (`["folders"]`, `["folders-for-list", id]`),
+  which now run on every viewer page load. If either fails, the card keeps its occasion lines and
+  says nothing of it; the picker reports that failure once opened.
+- Each line loads and fails on its own: a small spinner (a retry in flight too), then "Couldn't
+  load this budget." and **Try again** on that line alone. A line that already has figures keeps
+  them through a failed refetch. The gifts never wait on the card.
+- Each line's scope name links to that My shopping tab — `{family} · {occasion}` to
+  `/occasions/{id}?tab=shopping`, a folder's name to `/folders/{id}?tab=shopping` — as a push.
+- **Never on the owner's page**, which mounts no shopping query at all.
+- **The list page's mutations now invalidate `allShoppingKey()`**: claim, unclaim, purchase and
+  unpurchase in `GiftsTab`, and every membership change in `FolderPicker` (a folder's payload is
+  drawn from the lists in it). The prefix, because which scopes a claim reaches is the server's to
+  say.
 
 ### Budget line
 
@@ -1039,7 +1077,8 @@ endpoints and writing the returned rollup into the cache; and `GifteeBudgetLine`
 card, mounting it with `.../giftees/{key}/budget` and writing the returned `BudgetBlock` — both
 `budget` and `giftees`, leaving `items` alone — because a giftee write moves that giftee's line
 *and* the overall's allocation at once. Its field is labelled `Budget for {name}` with id
-`budget-amount-{key}`, so several editors can be open at once.
+`budget-amount-{kind}-{id}-{key}` — scoped as well as keyed, because the list page's budget card
+shows one giftee once per occasion and folder — so several editors can be open at once.
 - **The money line measures against `target`, not `amount`.** With no overall set and people
   budgeted, `target` is their sum and the line reads exactly as a set budget would; the tally then
   says `budget is the sum of 3 people's budgets`. The Set / Edit button still reads `amount === null`,

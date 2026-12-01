@@ -6,6 +6,7 @@ import { createGift, updateGift, deleteGift, claimGift, unclaimGift, purchaseGif
 import { fetchUrlMeta } from "../../api/meta";
 import type { ClaimOccasion, GiftListDetailOwner, GiftListDetailViewer, GiftOwnerView, Gift } from "../../types";
 import { formatMoney } from "../../lib/money";
+import { allShoppingKey } from "../../lib/shopping";
 import { useTimeout } from "../../hooks/useTimeout";
 import { useEnumSearchParam } from "../../hooks/useSearchParamState";
 import { ConfirmDialog, type ConfirmAction } from "../../components/ConfirmDialog";
@@ -676,6 +677,9 @@ function ViewerGiftRow({
       // The claim, and the occasion it was filed under, move that occasion's
       // my_claimed_count and last_activity_at on the /lists strip.
       queryClient.invalidateQueries({ queryKey: ["occasions"] });
+      // And the giftee's counts on every budget line the page's budget card
+      // reads — every scope, since the server decides which this claim reaches.
+      queryClient.invalidateQueries({ queryKey: allShoppingKey() });
     },
     onError: (err) => {
       // 400 `ambiguous_occasion` means this client failed to prompt when it
@@ -700,6 +704,7 @@ function ViewerGiftRow({
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["list", listId] });
       queryClient.invalidateQueries({ queryKey: ["occasions"] });
+      queryClient.invalidateQueries({ queryKey: allShoppingKey() });
     },
     onError: () => toast.error("Failed to unclaim gift."),
   });
@@ -947,6 +952,8 @@ function PurchaseControl({
       // Buying moves my_bought_count and last_activity_at on the /lists strip,
       // and claiming then going straight back is the flow it exists for.
       queryClient.invalidateQueries({ queryKey: ["occasions"] });
+      // It moves `spent` and `bought_count` on the budget card's lines too.
+      queryClient.invalidateQueries({ queryKey: allShoppingKey() });
       setPrompting(false);
     },
     onError: () => toast.error("Failed to record the purchase."),
@@ -957,6 +964,7 @@ function PurchaseControl({
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["list", listId] });
       queryClient.invalidateQueries({ queryKey: ["occasions"] });
+      queryClient.invalidateQueries({ queryKey: allShoppingKey() });
     },
     onError: () => toast.error("Failed to update the purchase."),
   });

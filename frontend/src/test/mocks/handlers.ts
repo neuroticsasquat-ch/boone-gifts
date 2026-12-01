@@ -1,5 +1,23 @@
 import { http, HttpResponse } from "msw";
 
+/** A shopping payload with nothing claimed and nobody in scope. */
+const EMPTY_SHOPPING = {
+  budget: {
+    amount: null,
+    spent: "0.00",
+    remaining: null,
+    bought_count: 0,
+    total_count: 0,
+    unpriced_count: 0,
+    allocated: "0.00",
+    unallocated: null,
+    target: null,
+    allocation_count: 0,
+  },
+  giftees: [],
+  items: [],
+};
+
 export const handlers = [
   // Silent refresh returns 401 by default (no cookie in tests).
   // Tests that need a session override this with server.use().
@@ -40,6 +58,18 @@ export const handlers = [
   // on every render)
   http.get("https://boone-gifts-api.localhost/folders", () => {
     return HttpResponse.json([]);
+  }),
+  // Default handlers: a list in no folder of the viewer's, and a shopping
+  // payload with nobody in it. A viewer's list page asks for these on every
+  // render for its budget card (NEU-2664), which then shows nothing.
+  http.get("https://boone-gifts-api.localhost/folders/for-list/:listId", () => {
+    return HttpResponse.json([]);
+  }),
+  http.get("https://boone-gifts-api.localhost/occasions/:id/shopping", () => {
+    return HttpResponse.json(EMPTY_SHOPPING);
+  }),
+  http.get("https://boone-gifts-api.localhost/folders/:id/shopping", () => {
+    return HttpResponse.json(EMPTY_SHOPPING);
   }),
   // Default handler: a plain, un-shared account (the Account page's shared-account
   // card fetches this whenever the page renders)

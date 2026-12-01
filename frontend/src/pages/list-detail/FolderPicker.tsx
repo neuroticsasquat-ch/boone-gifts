@@ -8,6 +8,7 @@ import {
   removeFolderItem,
   createFolder,
 } from "../../api/folders";
+import { allShoppingKey } from "../../lib/shopping";
 
 type QueryClient = ReturnType<typeof useQueryClient>;
 
@@ -44,6 +45,10 @@ export function FolderPicker({
     // The Lists page's folder filter reads membership from the folder
     // itself, so it goes stale the moment this list joins or leaves one.
     queryClient.invalidateQueries({ queryKey: ["folder"] });
+    // A folder's shopping payload is drawn from the lists in it, so joining or
+    // leaving one moves that folder's figures — and adds or drops its line on
+    // the list page's budget card (NEU-2664).
+    queryClient.invalidateQueries({ queryKey: allShoppingKey() });
   }
 
   const addMutation = useMutation({
