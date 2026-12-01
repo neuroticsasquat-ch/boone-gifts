@@ -11,6 +11,7 @@ from app.models.folder_item import FolderItem
 from app.models.gift import Gift
 from app.models.gift_list import GiftList
 from app.models.list_occasion_share import ListOccasionShare
+from app.models.list_section import ListSection
 from app.models.list_share import ListShare
 from app.models.occasion import Occasion
 from app.models.user import User
@@ -219,6 +220,8 @@ def delete_list(db: Session, gift_list: GiftList) -> None:
     # Claims hold a foreign key into `gifts`, so they unwind before the gifts do.
     claims_repo.delete_claims_on_lists(db, [list_id])
     db.execute(delete(Gift).where(Gift.list_id == list_id))
+    # Sections after the gifts that point at them, before the list they hang off.
+    db.execute(delete(ListSection).where(ListSection.list_id == list_id))
     db.delete(gift_list)
     db.flush()
 

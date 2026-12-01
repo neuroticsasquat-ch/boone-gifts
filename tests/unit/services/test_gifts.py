@@ -75,7 +75,7 @@ def test_create_gift(mock_create):
         db, list_id=10, name="Test Gift", description="Desc", url=None, price=None
     )
 
-    mock_create.assert_called_once_with(db, 10, "Test Gift", "Desc", None, None, False)
+    mock_create.assert_called_once_with(db, 10, "Test Gift", "Desc", None, None, False, None)
     assert result.id == 1
     assert result.name == "Test Gift"
 

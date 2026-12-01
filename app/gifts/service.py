@@ -10,6 +10,7 @@ from app.models.claim import Claim
 from app.models.gift import Gift
 from app.models.user import User
 from app.schemas.gift_list import GiftClaimRead, GiftRead
+from app.sections import service as section_service
 from app.services.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 
 
@@ -46,10 +47,19 @@ def create_gift(
     url: str | None,
     price=None,
     is_multiple: bool = False,
+    section_id: int | None = None,
 ) -> Gift:
-    """Add a gift. `is_multiple` is the owner's setting and never consults
-    claims — a new gift has none, but `update_gift` holds the same line."""
-    return repo.create_gift(db, list_id, name, description, url, price, is_multiple)
+    """Add a gift, last in its group: the section `section_id`, or the
+    unsectioned gifts when it is None. `is_multiple` is the owner's setting and
+    never consults claims — a new gift has none, but `update_gift` holds the
+    same line.
+
+    Raises:
+        BadRequestError: `section_id` names a section that is not on this list.
+    """
+    if section_id is not None:
+        section_service.require_section_on_list(db, list_id, section_id)
+    return repo.create_gift(db, list_id, name, description, url, price, is_multiple, section_id)
 
 
 def update_gift(db: Session, gift_id: int, list_id: int, updates: dict) -> Gift:
@@ -59,8 +69,26 @@ def update_gift(db: Session, gift_id: int, list_id: int, updates: dict) -> Gift:
     to unmark a gift two people have claimed, or warning about it, would tell
     the owner that two people have claimed it. Claims already made stand —
     an unmarked gift that holds claims simply takes no new one.
+
+    `updates` is `model_dump(exclude_unset=True)`. A `section_id` that differs
+    from the gift's moves it to the bottom of that group (None: the unsectioned
+    gifts); an absent or unchanged one leaves `position` alone, so editing a
+    gift's name never moves it (NEU-2672).
+
+    Raises:
+        NotFoundError: No such gift on this list.
+        BadRequestError: `section_id` names a section that is not on this list.
     """
     gift = _get_gift_for_list(db, gift_id, list_id)
+    updates = dict(updates)
+    if "section_id" in updates:
+        section_id = updates["section_id"]
+        if section_id == gift.section_id:
+            del updates["section_id"]
+        else:
+            if section_id is not None:
+                section_service.require_section_on_list(db, list_id, section_id)
+            updates["position"] = repo.next_position(db, list_id, section_id)
     return repo.update_gift(db, gift, updates)
 
 

@@ -9,6 +9,7 @@ from app.models.folder_item import FolderItem
 from app.models.gift import Gift
 from app.models.gift_list import GiftList
 from app.models.invite import Invite
+from app.models.list_section import ListSection
 from app.models.list_share import ListShare
 from app.models.user import User
 from app.occasions import repository as occasions_repo
@@ -98,6 +99,8 @@ def cascade_delete_user(db: Session, user: User) -> None:
         db.execute(delete(FolderItem).where(FolderItem.list_id.in_(owned_list_ids)))
         # Delete gifts then lists
         db.execute(delete(Gift).where(Gift.list_id.in_(owned_list_ids)))
+        # Sections after the gifts that point at them, before the lists.
+        db.execute(delete(ListSection).where(ListSection.list_id.in_(owned_list_ids)))
         db.execute(delete(GiftList).where(GiftList.owner_id == uid))
 
     # Delete folders (items cascade via relationship)

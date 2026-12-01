@@ -6,10 +6,14 @@ from sqlalchemy.orm import Session
 from app.models.gift import Gift
 
 
-def next_position(db: Session, list_id: int) -> int:
-    """One past the last gift in the list's arrangement, so a new gift lands at
-    the bottom. 0 for an empty list."""
-    last = db.execute(select(func.max(Gift.position)).where(Gift.list_id == list_id)).scalar()
+def next_position(db: Session, list_id: int, section_id: int | None = None) -> int:
+    """One past the last gift in a group of the list's arrangement — the
+    section `section_id`, or the unsectioned gifts when it is None — so a gift
+    added or moved there lands at the bottom. 0 for an empty group."""
+    in_group = Gift.section_id.is_(None) if section_id is None else Gift.section_id == section_id
+    last = db.execute(
+        select(func.max(Gift.position)).where(Gift.list_id == list_id, in_group)
+    ).scalar()
     return 0 if last is None else last + 1
 
 
@@ -21,6 +25,7 @@ def create_gift(
     url: str | None,
     price=None,
     is_multiple: bool = False,
+    section_id: int | None = None,
 ) -> Gift:
     gift = Gift(
         list_id=list_id,
@@ -29,7 +34,8 @@ def create_gift(
         url=url,
         price=price,
         is_multiple=is_multiple,
-        position=next_position(db, list_id),
+        section_id=section_id,
+        position=next_position(db, list_id, section_id),
     )
     db.add(gift)
     db.flush()
@@ -52,9 +58,11 @@ def delete_gift(db: Session, gift: Gift) -> None:
     db.flush()
 
 
-def set_positions(db: Session, gifts: Sequence[Gift]) -> None:
-    """Number `gifts` 0..n-1 in the order given. The arrangement write is the
-    only caller: nothing else moves a gift that already exists (ADR 0019)."""
+def place_gifts(db: Session, gifts: Sequence[Gift], section_id: int | None) -> None:
+    """Put `gifts` in one group — the section `section_id`, or the unsectioned
+    gifts when it is None — numbered 0..n-1 in the order given. The arrangement
+    write is the only caller (ADR 0019)."""
     for position, gift in enumerate(gifts):
+        gift.section_id = section_id
         gift.position = position
     db.flush()

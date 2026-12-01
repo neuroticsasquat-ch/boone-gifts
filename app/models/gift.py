@@ -34,6 +34,13 @@ class Gift(Base):
     # a gift (CONTEXT.md invariant 12). The default only serves rows built
     # outside the service, such as test and seed fixtures.
     position: Mapped[int] = mapped_column(default=0)
+    # The section this gift sits in, or None for an *unsectioned* gift, which
+    # reads first (NEU-2672). `position` counts within this group. Moved only by
+    # the owner: through the gift form, which lands the gift last in its new
+    # group, and through the arrangement write.
+    section_id: Mapped[int | None] = mapped_column(
+        ForeignKey("list_sections.id"), default=None, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 

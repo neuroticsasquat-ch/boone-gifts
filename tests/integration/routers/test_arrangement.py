@@ -101,7 +101,7 @@ def test_a_stale_arrangement_is_refused_and_writes_nothing(client, db, world, bu
     assert _positions(db, world.list.id) == before
 
 
-def test_naming_a_section_is_refused_while_lists_have_none(client, db, world):
+def test_naming_a_section_the_list_does_not_hold_is_refused(client, db, world):
     before = _positions(db, world.list.id)
 
     response = _arrange(client, world, world.ids[::-1], sections=[{"id": 1, "gift_ids": []}])

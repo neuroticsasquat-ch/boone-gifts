@@ -17,6 +17,7 @@ from app.schemas.gift_list import (
     GiftListViewerRead,
     ListArrangement,
 )
+from app.sections import repository as section_repo
 from app.services.exceptions import BadRequestError, ConflictError
 
 LIST_CHANGED_MESSAGE = "This list has changed."
@@ -196,26 +197,40 @@ def arrange_list(
     """Write the owner's whole arrangement of the list (ADR 0019).
 
     The body proves its own freshness by naming what is on the list: unless it
-    names exactly the list's gifts, each once, it was built from a page that
-    has gone stale, and it is refused with nothing written. Merging it instead
-    would land a gift somewhere the owner did not put it, silently. Lists have
-    no sections yet (NEU-2672), so any section named is one the list does not
-    hold.
+    names exactly the list's gifts and exactly its sections, each once, it was
+    built from a page that has gone stale, and it is refused with nothing
+    written. Merging it instead would land a gift somewhere the owner did not
+    put it, silently.
 
-    Two pages that both name every gift do not conflict: the later write wins,
-    and each page showed its owner exactly the order it saved.
+    On success the sections are numbered 0..n-1 in the order given, and so are
+    the unsectioned gifts and the gifts of each section; every gift's
+    `section_id` is set from where it is named. Two pages that both name
+    everything do not conflict: the later write wins, and each page showed its
+    owner exactly the order it saved.
 
     Raises:
-        ConflictError: The body does not name exactly the list's gifts, or
-            names a section.
+        ConflictError: The body does not name exactly the list's gifts and
+            sections, each once.
     """
-    by_id = {gift.id: gift for gift in gift_list.gifts}
-    if arrangement.sections or sorted(arrangement.unsectioned) != sorted(by_id):
+    gifts_by_id = {gift.id: gift for gift in gift_list.gifts}
+    sections_by_id = {section.id: section for section in gift_list.sections}
+    named_gifts = [
+        *arrangement.unsectioned,
+        *(gift_id for section in arrangement.sections for gift_id in section.gift_ids),
+    ]
+    named_sections = [section.id for section in arrangement.sections]
+    if sorted(named_gifts) != sorted(gifts_by_id) or sorted(named_sections) != sorted(
+        sections_by_id
+    ):
         raise ConflictError(LIST_CHANGED_MESSAGE)
-    gift_repo.set_positions(db, [by_id[gift_id] for gift_id in arrangement.unsectioned])
-    # The collection was loaded in the old order; reload it so the answer reads
-    # in the order just written.
-    db.expire(gift_list, ["gifts"])
+
+    section_repo.set_positions(db, [sections_by_id[section_id] for section_id in named_sections])
+    gift_repo.place_gifts(db, [gifts_by_id[gift_id] for gift_id in arrangement.unsectioned], None)
+    for section in arrangement.sections:
+        gift_repo.place_gifts(
+            db, [gifts_by_id[gift_id] for gift_id in section.gift_ids], section.id
+        )
+    db.expire(gift_list, ["gifts", "sections"])
     return GiftListDetailOwner.model_validate(gift_list)
 
 

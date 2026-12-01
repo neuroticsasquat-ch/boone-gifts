@@ -43,6 +43,7 @@ from app.models.gift import Gift
 from app.models.gift_list import GiftList
 from app.models.giftee_budget import GifteeBudget
 from app.models.list_occasion_share import ListOccasionShare
+from app.models.list_section import ListSection
 from app.models.list_share import ListShare
 from app.models.occasion import Occasion
 from app.models.occasion_archive_prompt import OccasionArchivePrompt
@@ -94,6 +95,10 @@ def purge(db) -> int:
             synchronize_session=False
         )
         db.query(Gift).filter(Gift.list_id.in_(list_ids)).delete(synchronize_session=False)
+        # Sections after the gifts that point at them, before the lists.
+        db.query(ListSection).filter(ListSection.list_id.in_(list_ids)).delete(
+            synchronize_session=False
+        )
         db.query(ListShare).filter(
             ListShare.list_id.in_(list_ids) | ListShare.user_id.in_(user_ids)
         ).delete(synchronize_session=False)
@@ -296,6 +301,20 @@ def seed(db, password: str) -> None:
     # archived Christmases behind it.
     add_gifts(standing_list, ["Umbrella", "Desk lamp", "Wool blanket"])
 
+    # The one list with sections (NEU-2672), since it is the only way to see all
+    # three states at once: unsectioned gifts first, a section holding gifts,
+    # and an empty section — a heading and drop target to Jane, nothing to Tom.
+    sectioned_list = new_list(jane, "Jane's Housewarming", "Two sections, one of them empty")
+    db.flush()
+    books = ListSection(list_id=sectioned_list.id, name="Books", position=0)
+    garden = ListSection(list_id=sectioned_list.id, name="Garden", position=1)
+    db.add_all([books, garden])
+    db.flush()
+    for position, name in enumerate(["Doormat", "Houseplant"]):
+        db.add(Gift(list_id=sectioned_list.id, name=name, position=position))
+    for position, name in enumerate(["The Overstory", "Braiding Sweetgrass"]):
+        db.add(Gift(list_id=sectioned_list.id, name=name, section_id=books.id, position=position))
+
     # Dave's request stays pending so the connection-request UI has something to
     # render; the rest are accepted.
     db.add(
@@ -332,6 +351,7 @@ def seed(db, password: str) -> None:
     # populated for Tom.
     db.add(ListShare(list_id=jane_wishlist.id, user_id=tom.id))
     db.add(ListShare(list_id=tom_wishlist.id, user_id=jane.id))
+    db.add(ListShare(list_id=sectioned_list.id, user_id=tom.id))
 
     # Carol's list reaches Tom BOTH ways — it is the list that proves routes are
     # plural: one row in the shared scope carrying TWO entries in `shared_via`,
