@@ -2768,6 +2768,11 @@ describe("ListDetail — sections (NEU-2673)", () => {
 
   const headings = () => screen.queryAllByRole("heading", { level: 2 }).map((h) => h.textContent);
 
+  /** The gift grips in `scope`, in the order they read; a section's own grip
+   *  ("Reorder section Books") is left out. */
+  const giftGrips = (scope: Pick<typeof screen, "getAllByRole"> = screen) =>
+    scope.getAllByRole("button", { name: /^Reorder (?!section )/ }).map((b) => b.getAttribute("aria-label"));
+
   it("adds a section from the list page, last, with Rename and Delete in view", async () => {
     let held = { ...ownerListDetail, sections: [kitchen] };
     const posted: unknown[] = [];
@@ -2886,12 +2891,32 @@ describe("ListDetail — sections (NEU-2673)", () => {
     renderListDetail(ownerToken);
 
     const region = await screen.findByRole("region", { name: "Books" });
-    expect(within(region).getAllByRole("button", { name: /^Reorder / }).map((b) => b.getAttribute("aria-label")))
-      .toEqual(["Reorder Novel", "Reorder Atlas"]);
+    expect(giftGrips(within(region))).toEqual(["Reorder Novel", "Reorder Atlas"]);
     expect(within(region).queryByRole("button", { name: "Reorder Doormat" })).not.toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Reorder section Books" })).toBeVisible();
   });
 
-  describe("dragging within a section", () => {
+  // A list with a section always has somewhere to drop a gift taken out of it
+  // (project spec §5.1); a list without one has no groups to drag between.
+  const NO_UNSECTIONED = "No gifts outside a section. Drag one here to take it out of its section.";
+
+  it("keeps a drop target for the unsectioned gifts while the list has a section", async () => {
+    serveList(() => ({ ...ownerListDetail, sections: [books], gifts: [ownerGift(30, "Novel", 3)] }));
+    renderListDetail(ownerToken);
+
+    expect(await screen.findByText(NO_UNSECTIONED)).toBeInTheDocument();
+  });
+
+  it("shows no unsectioned drop target on a list with no sections", async () => {
+    serveList(() => ({ ...ownerListDetail, gifts: [ownerGift(20, "Doormat")] }));
+    renderListDetail(ownerToken);
+
+    await screen.findByText("Doormat");
+    expect(screen.queryByText(NO_UNSECTIONED)).not.toBeInTheDocument();
+    expect(screen.queryByText("No gifts in this section yet.")).not.toBeInTheDocument();
+  });
+
+  describe("dragging between groups and sections", () => {
     beforeEach(() => installDragLayout());
     afterEach(() => vi.restoreAllMocks());
 
@@ -2933,8 +2958,210 @@ describe("ListDetail — sections (NEU-2673)", () => {
         ]),
       );
       const region = screen.getByRole("region", { name: "Books" });
-      expect(within(region).getAllByRole("button", { name: /^Reorder / }).map((b) => b.getAttribute("aria-label")))
-        .toEqual(["Reorder Atlas", "Reorder Novel"]);
+      expect(giftGrips(within(region))).toEqual(["Reorder Atlas", "Reorder Novel"]);
+    });
+
+    /** Picks up what `grip` names, presses `arrow` once and drops it. */
+    async function carry(grip: string, arrow: "{ArrowDown}" | "{ArrowUp}") {
+      const user = userEvent.setup();
+      (await screen.findByRole("button", { name: grip })).focus();
+      await user.keyboard(" ");
+      await user.keyboard(arrow);
+      await user.keyboard(" ");
+    }
+
+    it("carries a gift from the unsectioned group into the first section from the keyboard", async () => {
+      serveList(() => ({
+        ...ownerListDetail,
+        sections: [books, garden],
+        gifts: [ownerGift(20, "Doormat"), ownerGift(30, "Novel", 3), ownerGift(31, "Atlas", 3)],
+      }));
+      const bodies: unknown[] = [];
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      server.use(
+        http.put(`${API}/lists/1/arrangement`, async ({ request }) => {
+          bodies.push(await request.json());
+          await released;
+          return HttpResponse.json({
+            ...ownerListDetail,
+            sections: [books, garden],
+            gifts: [ownerGift(20, "Doormat", 3), ownerGift(30, "Novel", 3), ownerGift(31, "Atlas", 3)],
+          });
+        }),
+      );
+      renderListDetail(ownerToken);
+
+      await carry("Reorder Doormat", "{ArrowDown}");
+
+      await waitFor(() =>
+        expect(bodies).toEqual([
+          {
+            unsectioned: [],
+            sections: [
+              { id: 3, gift_ids: [20, 30, 31] },
+              { id: 8, gift_ids: [] },
+            ],
+          },
+        ]),
+      );
+      expect(giftGrips(within(screen.getByRole("region", { name: "Books" })))).toEqual([
+        "Reorder Doormat",
+        "Reorder Novel",
+        "Reorder Atlas",
+      ]);
+      expect(screen.getByText(NO_UNSECTIONED)).toBeInTheDocument();
+      // The row is a new one in its new group; the keyboard is not left
+      // stranded. The library hands focus back after the drop, not at once.
+      await waitFor(() => expect(screen.getByRole("button", { name: "Reorder Doormat" })).toHaveFocus());
+
+      // All of that was before the server answered.
+      release();
+      await waitFor(() =>
+        expect(giftGrips(within(screen.getByRole("region", { name: "Books" })))).toEqual([
+          "Reorder Doormat",
+          "Reorder Novel",
+          "Reorder Atlas",
+        ]),
+      );
+    });
+
+    it("carries a gift into an empty section from the keyboard", async () => {
+      serveList(() => ({
+        ...ownerListDetail,
+        sections: [books, garden, kitchen],
+        gifts: [ownerGift(30, "Novel", 3), ownerGift(40, "Kettle", 5)],
+      }));
+      const bodies: unknown[] = [];
+      server.use(
+        http.put(`${API}/lists/1/arrangement`, async ({ request }) => {
+          bodies.push(await request.json());
+          return HttpResponse.json({
+            ...ownerListDetail,
+            sections: [books, garden, kitchen],
+            gifts: [ownerGift(30, "Novel", 8), ownerGift(40, "Kettle", 5)],
+          });
+        }),
+      );
+      renderListDetail(ownerToken);
+
+      await carry("Reorder Novel", "{ArrowDown}");
+
+      await waitFor(() =>
+        expect(bodies).toEqual([
+          {
+            unsectioned: [],
+            sections: [
+              { id: 3, gift_ids: [] },
+              { id: 8, gift_ids: [30] },
+              { id: 5, gift_ids: [40] },
+            ],
+          },
+        ]),
+      );
+      expect(giftGrips(within(screen.getByRole("region", { name: "Garden" })))).toEqual(["Reorder Novel"]);
+    });
+
+    it("puts a gift back in its own group and saves nothing when Escape cancels a move between groups", async () => {
+      serveList(() => ({
+        ...ownerListDetail,
+        sections: [books],
+        gifts: [ownerGift(20, "Doormat"), ownerGift(30, "Novel", 3)],
+      }));
+      const bodies: unknown[] = [];
+      server.use(
+        http.put(`${API}/lists/1/arrangement`, async ({ request }) => {
+          bodies.push(await request.json());
+          return HttpResponse.json(ownerListDetail);
+        }),
+      );
+      renderListDetail(ownerToken);
+      const user = userEvent.setup();
+
+      (await screen.findByRole("button", { name: "Reorder Doormat" })).focus();
+      await user.keyboard(" ");
+      await user.keyboard("{ArrowDown}");
+      // Mid-drag, Doormat has crossed into Books.
+      await waitFor(() =>
+        expect(giftGrips(within(screen.getByRole("region", { name: "Books" })))).toEqual([
+          "Reorder Doormat",
+          "Reorder Novel",
+        ]),
+      );
+      await user.keyboard("{Escape}");
+
+      await waitFor(() =>
+        expect(giftGrips(within(screen.getByRole("region", { name: "Books" })))).toEqual(["Reorder Novel"]),
+      );
+      expect(giftGrips()).toEqual(["Reorder Doormat", "Reorder Novel"]);
+      expect(bodies).toEqual([]);
+    });
+
+    it("moves the second section above the first from the keyboard, gifts and all", async () => {
+      serveList(() => ({
+        ...ownerListDetail,
+        sections: [books, kitchen],
+        gifts: [ownerGift(20, "Doormat"), ownerGift(30, "Novel", 3), ownerGift(40, "Kettle", 5)],
+      }));
+      const bodies: unknown[] = [];
+      server.use(
+        http.put(`${API}/lists/1/arrangement`, async ({ request }) => {
+          bodies.push(await request.json());
+          return HttpResponse.json({
+            ...ownerListDetail,
+            sections: [kitchen, books],
+            gifts: [ownerGift(20, "Doormat"), ownerGift(40, "Kettle", 5), ownerGift(30, "Novel", 3)],
+          });
+        }),
+      );
+      renderListDetail(ownerToken);
+
+      await carry("Reorder section Kitchen", "{ArrowUp}");
+
+      await waitFor(() =>
+        expect(bodies).toEqual([
+          {
+            unsectioned: [20],
+            sections: [
+              { id: 5, gift_ids: [40] },
+              { id: 3, gift_ids: [30] },
+            ],
+          },
+        ]),
+      );
+      expect(headings()).toEqual(["Kitchen", "Books"]);
+      expect(giftGrips()).toEqual(["Reorder Doormat", "Reorder Kettle", "Reorder Novel"]);
+    });
+
+    it("refetches the list and says it changed elsewhere when a move between sections is refused", async () => {
+      let held: Record<string, unknown> = {
+        ...ownerListDetail,
+        sections: [books, garden],
+        gifts: [ownerGift(20, "Doormat"), ownerGift(30, "Novel", 3)],
+      };
+      let reads = 0;
+      serveList(() => {
+        reads += 1;
+        return held;
+      });
+      server.use(
+        http.put(`${API}/lists/1/arrangement`, () => {
+          // Someone added a gift on another device while this page sat open.
+          held = { ...held, gifts: [ownerGift(20, "Doormat"), ownerGift(30, "Novel", 3), ownerGift(31, "Atlas", 3)] };
+          return HttpResponse.json({ detail: "This list has changed." }, { status: 409 });
+        }),
+      );
+      renderListDetail(ownerToken);
+
+      await carry("Reorder Doormat", "{ArrowDown}");
+
+      expect(
+        await screen.findByText("This list changed somewhere else. Your move was not saved."),
+      ).toBeInTheDocument();
+      expect(await screen.findByText("Atlas")).toBeInTheDocument();
+      expect(reads).toBe(2);
+      expect(giftGrips()).toEqual(["Reorder Doormat", "Reorder Novel", "Reorder Atlas"]);
+      expect(screen.queryByText(NO_UNSECTIONED)).not.toBeInTheDocument();
     });
   });
 

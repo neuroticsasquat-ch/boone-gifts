@@ -1,4 +1,4 @@
-import { useState } from "react";
+import type { ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { deleteSection, renameSection } from "../../api/lists";
@@ -27,19 +27,28 @@ export function ViewerSectionHeading({ section }: { section: ListSection }) {
  * nothing, because the section's gifts are kept and join the bottom of the
  * unsectioned gifts. When there were gifts to move, a toast says where they
  * went.
+ *
+ * `grip` is the control that drags the section (NEU-2674). It is not shown
+ * while the name is being edited; whether the section is renaming is held by
+ * the caller, which must not let a section mid-rename be dragged.
  */
 export function OwnerSectionHeading({
   section,
   giftCount,
+  renaming,
+  onRenamingChange: setRenaming,
+  grip,
   listId,
   queryClient,
 }: {
   section: ListSection;
   giftCount: number;
+  renaming: boolean;
+  onRenamingChange: (renaming: boolean) => void;
+  grip: ReactNode;
   listId: number;
   queryClient: QueryClient;
 }) {
-  const [renaming, setRenaming] = useState(false);
   const key = ["list", listId];
 
   const renameMutation = useMutation({
@@ -80,9 +89,12 @@ export function OwnerSectionHeading({
 
   return (
     <div className="flex items-center justify-between gap-2 pt-2">
-      <h2 id={sectionHeadingId(section.id)} className={`${HEADING_CLASS} min-w-0 break-words`}>
-        {section.name}
-      </h2>
+      <div className="flex min-w-0 items-center gap-2">
+        {grip}
+        <h2 id={sectionHeadingId(section.id)} className={`${HEADING_CLASS} min-w-0 break-words`}>
+          {section.name}
+        </h2>
+      </div>
       <div className="flex shrink-0 gap-2">
         <button
           type="button"

@@ -10,17 +10,35 @@
  *
  * A list's gifts arrive in the arrangement: the unsectioned gifts first, then
  * section by section. {@link groupBySection} splits them into those groups for
- * both views to render. A drag moves a gift within its own group; moving one
- * into another section is done through the gift form for now (NEU-2674).
+ * both views to render. A gift moves to any place in any group, and a section
+ * to any place among the sections; the unsectioned gifts always read first, so
+ * nothing goes above them (NEU-2674).
  */
 import type { ListArrangement, ListSection } from "../types";
 
-/** Where one gift was dropped: its 0-based place within its own group — its
- * section, or the unsectioned gifts. */
+/** Where one gift was dropped. */
 export interface GiftMove {
   giftId: number;
+  /** The section the gift goes into, or `null` for the unsectioned gifts.
+   * Left out, the gift stays in the group it is in. */
+  toSection?: number | null;
+  /** Its 0-based place within the group it lands in. */
   toIndex: number;
 }
+
+/** Where one section was dropped: its 0-based place among the sections. */
+export interface SectionMove {
+  sectionId: number;
+  toIndex: number;
+}
+
+/**
+ * What a dragged gift is over: another gift, or a group itself — a section,
+ * or (`section: null`) the unsectioned gifts. A group is what is under the
+ * gift when the group holds no gift to be over. `below` says the dragged gift
+ * is further down the page than the middle of what it is over.
+ */
+export type GiftDropTarget = { giftId: number; below: boolean } | { section: number | null; below: boolean };
 
 interface SectionedGift {
   id: number;
@@ -75,29 +93,115 @@ export function arrangementOf<G extends SectionedGift>(list: ArrangeableList<G>)
   };
 }
 
+/** Whether two arrangements put every section and gift in the same place. */
+export function sameArrangement(a: ListArrangement, b: ListArrangement): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** One group of gifts and the section it is, `null` for the unsectioned. */
+interface Group<G> {
+  section: number | null;
+  gifts: G[];
+}
+
+/** Every group: the unsectioned first, then each section in order. */
+function groupsOf<G>({ unsectioned, sections }: GroupedGifts<G>): Group<G>[] {
+  return [
+    { section: null, gifts: unsectioned },
+    ...sections.map(({ section, gifts }) => ({ section: section.id, gifts })),
+  ];
+}
+
+/** Where a gift sits: its group, and its 0-based place in that group. */
+function placeOf<G extends SectionedGift>(groups: Group<G>[], giftId: number) {
+  for (const group of groups) {
+    const index = group.gifts.findIndex((gift) => gift.id === giftId);
+    if (index !== -1) return { group, index };
+  }
+  return undefined;
+}
+
+const clamp = (index: number, length: number) => Math.min(Math.max(index, 0), length);
+
 /**
  * The list as it reads after `move`, and the body that saves it.
  *
- * The gift stays in its own group. A position past either end of that group
- * lands at that end. A gift the list does not hold leaves the order as it is,
- * so a drop that raced a refetch writes back what the page shows rather than
- * inventing a place for a gift.
+ * The gift goes to `toIndex` in the group `toSection` names, or in its own
+ * group when `toSection` is left out. A position past either end of that group
+ * lands at that end. A gift or a section the list does not hold leaves the
+ * order as it is, so a drop that raced a refetch writes back what the page
+ * shows rather than inventing a place for a gift.
  */
 export function moveGift<L extends ArrangeableList<G>, G extends SectionedGift>(
   list: L,
   move: GiftMove,
 ): { list: L; body: ListArrangement } {
   const grouped = groupBySection(list.gifts, list.sections);
-  const group = [grouped.unsectioned, ...grouped.sections.map(({ gifts }) => gifts)].find((gifts) =>
-    gifts.some((gift) => gift.id === move.giftId),
-  );
-  if (!group) return { list, body: arrangementOf(list) };
+  const groups = groupsOf(grouped);
+  const from = placeOf(groups, move.giftId);
+  if (!from) return { list, body: arrangementOf(list) };
+  const toSection = move.toSection === undefined ? from.group.section : move.toSection;
+  const to = groups.find((group) => group.section === toSection);
+  if (!to) return { list, body: arrangementOf(list) };
 
-  const from = group.findIndex((gift) => gift.id === move.giftId);
-  const [moved] = group.splice(from, 1);
-  const to = Math.min(Math.max(move.toIndex, 0), group.length);
-  group.splice(to, 0, moved);
+  const [gift] = from.group.gifts.splice(from.index, 1);
+  const moved = to === from.group ? gift : { ...gift, section_id: toSection };
+  to.gifts.splice(clamp(move.toIndex, to.gifts.length), 0, moved);
 
   const next = { ...list, gifts: flatten(grouped) };
   return { list: next, body: arrangementOf(next) };
+}
+
+/**
+ * The list as it reads after a section moves, with its gifts, to `toIndex`
+ * among the sections, and the body that saves it. A position past either end
+ * lands at that end; a section the list does not hold leaves the order as it
+ * is. The unsectioned gifts are not a section, and stay first.
+ */
+export function moveSection<L extends ArrangeableList<G>, G extends SectionedGift>(
+  list: L,
+  move: SectionMove,
+): { list: L; body: ListArrangement } {
+  const from = list.sections.findIndex((section) => section.id === move.sectionId);
+  if (from === -1) return { list, body: arrangementOf(list) };
+
+  const sections = [...list.sections];
+  const [section] = sections.splice(from, 1);
+  sections.splice(clamp(move.toIndex, sections.length), 0, section);
+
+  const next = { ...list, sections, gifts: flatten(groupBySection(list.gifts, sections)) };
+  return { list: next, body: arrangementOf(next) };
+}
+
+/**
+ * The move a dragged gift makes as it passes over `target`, or `undefined`
+ * when it makes none.
+ *
+ * Over a gift in its own group, it takes that gift's place. Over a gift in
+ * another group it goes in just above that gift, or just below it when it is
+ * further down the page, so a gift carried down out of one group lands at the
+ * top of the next and one carried up lands at the bottom of the one before.
+ * Over a group itself it goes in at the top, or at the bottom when it is below
+ * the group's middle; over its own group it stays where it is.
+ */
+export function giftMoveOnto<G extends SectionedGift>(
+  list: ArrangeableList<G>,
+  giftId: number,
+  target: GiftDropTarget,
+): GiftMove | undefined {
+  const groups = groupsOf(groupBySection(list.gifts, list.sections));
+  const from = placeOf(groups, giftId);
+  if (!from) return undefined;
+
+  if ("giftId" in target) {
+    if (target.giftId === giftId) return undefined;
+    const over = placeOf(groups, target.giftId);
+    if (!over) return undefined;
+    if (over.group === from.group) return { giftId, toIndex: over.index };
+    return { giftId, toSection: over.group.section, toIndex: over.index + (target.below ? 1 : 0) };
+  }
+
+  const group = groups.find(({ section }) => section === target.section);
+  if (!group || group === from.group) return undefined;
+  return { giftId, toSection: group.section, toIndex: target.below ? group.gifts.length : 0 };
 }
