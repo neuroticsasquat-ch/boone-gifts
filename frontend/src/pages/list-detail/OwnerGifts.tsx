@@ -1,20 +1,35 @@
-import { useState, useRef, useMemo, type FormEvent, type ReactNode } from "react";
+import { useState, useRef, useMemo, useCallback, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
-import { DragDropProvider } from "@dnd-kit/react";
-import { isSortable, useSortable } from "@dnd-kit/react/sortable";
+import {
+  DragDropProvider,
+  useDroppable,
+  type DragDropManager,
+  type DragEndEvent,
+  type DragOverEvent,
+} from "@dnd-kit/react";
+import { useSortable } from "@dnd-kit/react/sortable";
 import toast from "react-hot-toast";
 import { createGift, updateGift, deleteGift } from "../../api/gifts";
 import { arrangeList, createSection } from "../../api/lists";
 import { fetchUrlMeta } from "../../api/meta";
 import type { GiftListDetailOwner, GiftOwnerView, ListArrangement, ListSection } from "../../types";
-import { groupBySection, moveGift } from "../../lib/arrangement";
+import {
+  arrangementOf,
+  giftMoveOnto,
+  groupBySection,
+  moveGift,
+  moveSection,
+  sameArrangement,
+  type GiftDropTarget,
+} from "../../lib/arrangement";
 import { formatMoney, sumMoney } from "../../lib/money";
 import { failureMessage } from "../../lib/request-failure";
 import { useTimeout } from "../../hooks/useTimeout";
 import { useStrippedSearchParam } from "../../hooks/useSearchParamState";
 import { GiftInfo, MultipleGiftLine, MULTIPLE_GIFT_LINE } from "./GiftInfo";
 import { OwnerSectionHeading } from "./SectionHeading";
+import { Grip } from "./Grip";
 import {
   NO_SECTION,
   isUnnamedNewSection,
@@ -31,16 +46,51 @@ type QueryClient = ReturnType<typeof useQueryClient>;
  * the page: a gift added, deleted or reordered elsewhere (ADR 0019). */
 export const STALE_ARRANGEMENT = "This list changed somewhere else. Your move was not saved.";
 
+/** What the page drags: a gift, a section, and the group a gift is dropped
+ * into — a section's gifts, or the unsectioned ones. Each accepts only its own
+ * kind, so a section never lands among the gifts, and nothing lands above the
+ * unsectioned group, which is not a section and does not move. */
+const GIFT = "gift";
+const SECTION = "section";
+const GROUP = "group";
+
+/** `CollisionPriority.Low` in `@dnd-kit/abstract`, which the page does not
+ * depend on directly. A group holding gifts takes it, so a gift under the
+ * pointer wins over the group around it. An empty group keeps the library's
+ * default: lowered too, it would lose to every gift in reach and could never
+ * be dropped into, by pointer or by arrow key. */
+const GROUP_UNDER_ITS_GIFTS = 1;
+
+/** A group's droppable id: the section's, or the unsectioned gifts'. */
+const groupId = (section: number | null) => `group-${section ?? "unsectioned"}`;
+
+/** A drag: the list as it read when the drag began or was dropped, the list
+ * as the drag has rearranged it, and whether it has been dropped. */
+interface Draft {
+  base: GiftListDetailOwner;
+  next: GiftListDetailOwner;
+  dropped: boolean;
+}
+
 /**
  * The owner's gifts, always in the **arrangement** (`CONTEXT.md`): there is no
  * sort on this page, because a drop position means nothing under a sort
  * (ADR 0019). The unsectioned gifts come first under no heading, then each
- * section under its heading, empty ones included. Every row carries a grip; a
- * drop shows the new order at once and saves it in the background, snapping
- * back if the save fails.
+ * section under its heading, empty ones included. Every gift row and every
+ * section heading carries a grip. A gift can be dropped anywhere in any group,
+ * and a section anywhere among the sections. A drop shows the new arrangement
+ * at once and saves it in the background, snapping back if the save fails.
  *
- * Each group is its own drag area, so a gift is reordered within its group.
- * Moving it to another section is the gift form's job until NEU-2674.
+ * While a drag is in flight the page renders from a **draft** of the list,
+ * moved as the dragged thing passes over others (`lib/arrangement.ts`). The
+ * page moves the rows, never the drag library: the library moves the DOM
+ * itself, and a row it carried from one group to another is one React still
+ * renders in the first. A refetch landing mid-drag does not move the rows
+ * under the owner's hand; the drop is sent as usual, and the server's 409 says
+ * whether the list changed meanwhile (ADR 0019). Once dropped, the draft shows
+ * until the cache holds the drop, so the rows never flick back to the old
+ * order in between, and it is gone when the save settles or the drag is
+ * cancelled.
  */
 export function OwnerGifts({
   list,
@@ -56,34 +106,55 @@ export function OwnerGifts({
   useStrippedSearchParam("sort");
 
   const [addingSection, setAddingSection] = useState(false);
-  const arrangeMutation = useArrangeMutation(listId, queryClient);
-  const grouped = useMemo(() => groupBySection(list.gifts, list.sections), [list.gifts, list.sections]);
+  // The ref is what the drag handlers read, since several drag-overs can land
+  // before React renders the state they set; the state is what renders.
+  const draftRef = useRef<Draft | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const putDraft = useCallback((next: Draft | null) => {
+    draftRef.current = next;
+    setDraft(next);
+  }, []);
+  const arrangeMutation = useArrangeMutation(listId, queryClient, () => putDraft(null));
+  // A dropped draft yields as soon as the cache moves past the list it was
+  // dropped on: to the drop's own optimistic write, or its rollback.
+  const shown = draft && (!draft.dropped || draft.base === list) ? draft.next : list;
+  const grouped = useMemo(() => groupBySection(shown.gifts, shown.sections), [shown.gifts, shown.sections]);
+  const saving = arrangeMutation.isPending;
 
-  function renderGroup(gifts: GiftOwnerView[]) {
-    return (
-      <DragDropProvider
-        onDragEnd={(event) => {
-          const { source, canceled } = event.operation;
-          if (canceled || !isSortable(source)) return;
-          if (source.index === source.initialIndex) return;
-          arrangeMutation.mutate(moveGift(list, { giftId: Number(source.id), toIndex: source.index }));
-        }}
-      >
-        <ul className="divide-y divide-gray-200 rounded-lg bg-white shadow">
-          {gifts.map((gift, index) => (
-            <OwnerGiftRow
-              key={gift.id}
-              gift={gift}
-              index={index}
-              saving={arrangeMutation.isPending}
-              sections={list.sections}
-              listId={listId}
-              queryClient={queryClient}
-            />
-          ))}
-        </ul>
-      </DragDropProvider>
-    );
+  function dragOver(event: DragOverEvent, manager: DragDropManager) {
+    const current = draftRef.current;
+    const { source, target, shape } = event.operation;
+    if (!current || !source || !target) return;
+    // The page moves the rows itself (see above), so the library must not.
+    event.preventDefault();
+    if (source.id === target.id) return;
+
+    let next = current.next;
+    if (source.type === SECTION) {
+      const toIndex = next.sections.findIndex((section) => section.id === target.data?.sectionId);
+      if (toIndex !== -1) next = moveSection(next, { sectionId: source.data?.sectionId, toIndex }).list;
+    } else {
+      const below = !!shape && !!target.shape && shape.current.center.y > target.shape.center.y;
+      const over: GiftDropTarget =
+        target.type === GROUP ? { section: target.data?.section, below } : { giftId: Number(target.id), below };
+      const move = giftMoveOnto(next, Number(source.id), over);
+      if (move) next = moveGift(next, move).list;
+    }
+    if (next === current.next) return;
+    putDraft({ ...current, next });
+    // As the library's own sorting does: once the rows have moved, the dragged
+    // thing is its own target again, so passing back over the row it just
+    // swapped with is a new drag-over rather than one already spent.
+    void manager.renderer.rendering.then(() => manager.actions.setDropTarget(source.id));
+  }
+
+  function dragEnd(event: DragEndEvent) {
+    const current = draftRef.current;
+    if (!current || event.canceled) return putDraft(null);
+    const body = arrangementOf(current.next);
+    if (sameArrangement(body, arrangementOf(current.base))) return putDraft(null);
+    putDraft({ base: list, next: current.next, dropped: true });
+    arrangeMutation.mutate({ list: current.next, body });
   }
 
   return (
@@ -112,27 +183,160 @@ export function OwnerGifts({
       ) : (
         <>
           <ListTotal gifts={list.gifts} />
-          {grouped.unsectioned.length > 0 && renderGroup(grouped.unsectioned)}
-          {grouped.sections.map(({ section, gifts }) => (
-            <section key={section.id} aria-labelledby={sectionHeadingId(section.id)} className="space-y-2">
-              <OwnerSectionHeading
-                section={section}
-                giftCount={gifts.length}
+          <DragDropProvider
+            onDragStart={() => putDraft({ base: list, next: list, dropped: false })}
+            onDragOver={dragOver}
+            onDragEnd={dragEnd}
+          >
+            {/* With a section on the list, the unsectioned group stays a drop
+                target even when empty, so a gift can always be taken out of
+                every section. Without one, an empty list says so above. */}
+            {(grouped.unsectioned.length > 0 || grouped.sections.length > 0) && (
+              <GiftGroup
+                section={null}
+                gifts={grouped.unsectioned}
+                empty="No gifts outside a section. Drag one here to take it out of its section."
+                saving={saving}
+                sections={list.sections}
                 listId={listId}
                 queryClient={queryClient}
               />
-              {gifts.length > 0 ? (
-                renderGroup(gifts)
-              ) : (
-                <p className="rounded-lg border border-dashed border-gray-300 px-4 py-3 text-sm text-gray-500">
-                  No gifts in this section yet.
-                </p>
-              )}
-            </section>
-          ))}
+            )}
+            {grouped.sections.map(({ section, gifts }, index) => (
+              <OwnerSection
+                key={section.id}
+                section={section}
+                index={index}
+                gifts={gifts}
+                saving={saving}
+                sections={list.sections}
+                listId={listId}
+                queryClient={queryClient}
+              />
+            ))}
+          </DragDropProvider>
         </>
       )}
     </>
+  );
+}
+
+/**
+ * One section on the owner's page: its heading, with a grip that carries the
+ * whole section and its gifts among the other sections, and its gifts. A
+ * section being renamed cannot be dragged, and nor can any while a drop is
+ * still saving (see {@link OwnerGiftRow}).
+ */
+function OwnerSection({
+  section,
+  index,
+  gifts,
+  saving,
+  sections,
+  listId,
+  queryClient,
+}: {
+  section: ListSection;
+  index: number;
+  gifts: GiftOwnerView[];
+  saving: boolean;
+  sections: ListSection[];
+  listId: number;
+  queryClient: QueryClient;
+}) {
+  const [renaming, setRenaming] = useState(false);
+  const { ref, handleRef, isDragSource } = useSortable({
+    id: `section-${section.id}`,
+    index,
+    type: SECTION,
+    accept: SECTION,
+    data: { sectionId: section.id },
+    disabled: renaming || saving,
+  });
+
+  return (
+    <section
+      ref={ref}
+      aria-labelledby={sectionHeadingId(section.id)}
+      className={`space-y-2 rounded-lg${isDragSource ? " bg-gray-50 shadow-lg" : ""}`}
+    >
+      <OwnerSectionHeading
+        section={section}
+        giftCount={gifts.length}
+        renaming={renaming}
+        onRenamingChange={setRenaming}
+        grip={<Grip label={`Reorder section ${section.name}`} handleRef={handleRef} />}
+        listId={listId}
+        queryClient={queryClient}
+      />
+      <GiftGroup
+        section={section.id}
+        gifts={gifts}
+        empty="No gifts in this section yet."
+        saving={saving}
+        sections={sections}
+        listId={listId}
+        queryClient={queryClient}
+      />
+    </section>
+  );
+}
+
+/**
+ * One group of gifts — a section's, or (`section: null`) the unsectioned — and
+ * the drop target that lets a gift in. An empty group shows `empty` in its
+ * place, which is what a gift is dropped onto.
+ */
+function GiftGroup({
+  section,
+  gifts,
+  empty,
+  saving,
+  sections,
+  listId,
+  queryClient,
+}: {
+  section: number | null;
+  gifts: GiftOwnerView[];
+  empty: string;
+  saving: boolean;
+  sections: ListSection[];
+  listId: number;
+  queryClient: QueryClient;
+}) {
+  const { ref } = useDroppable({
+    id: groupId(section),
+    type: GROUP,
+    accept: GIFT,
+    collisionPriority: gifts.length > 0 ? GROUP_UNDER_ITS_GIFTS : undefined,
+    data: { section },
+  });
+
+  return (
+    <div ref={ref}>
+      {gifts.length > 0 ? (
+        <ul className="divide-y divide-gray-200 rounded-lg bg-white shadow">
+          {gifts.map((gift, index) => (
+            <OwnerGiftRow
+              key={gift.id}
+              gift={gift}
+              group={groupId(section)}
+              index={index}
+              saving={saving}
+              sections={sections}
+              listId={listId}
+              queryClient={queryClient}
+            />
+          ))}
+        </ul>
+      ) : (
+        // `data-empty-group` marks the stand-in a gift drops onto, for the
+        // test layout (`src/test/drag-layout.ts`) to give it a place.
+        <p data-empty-group className="rounded-lg border border-dashed border-gray-300 px-4 py-3 text-sm text-gray-500">
+          {empty}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -189,8 +393,12 @@ async function resolveSection(
  * before the request leaves, so the page never waits on the server to show what
  * the owner just did; `onError` puts the old order back. A 409 means the page
  * itself is stale, so it is refetched too, and nothing is merged (ADR 0019).
+ *
+ * `onDone` runs when the save fails, before the old order goes back — so the
+ * page's drag draft, dropped on that same old order, is gone before it could
+ * show again — and once more when the save settles.
  */
-function useArrangeMutation(listId: number, queryClient: QueryClient) {
+function useArrangeMutation(listId: number, queryClient: QueryClient, onDone: () => void) {
   const key = ["list", listId];
   return useMutation({
     mutationFn: ({ body }: { list: GiftListDetailOwner; body: ListArrangement }) => arrangeList(listId, body),
@@ -201,6 +409,7 @@ function useArrangeMutation(listId: number, queryClient: QueryClient) {
       return { previous };
     },
     onError: (err, _move, context) => {
+      onDone();
       if (context?.previous) queryClient.setQueryData(key, context.previous);
       if (isAxiosError(err) && err.response?.status === 409) {
         queryClient.invalidateQueries({ queryKey: key });
@@ -211,6 +420,7 @@ function useArrangeMutation(listId: number, queryClient: QueryClient) {
       toast.error(why ? `Your move was not saved. ${why}` : "Your move was not saved.");
     },
     onSuccess: (detail) => queryClient.setQueryData(key, detail),
+    onSettled: onDone,
   });
 }
 
@@ -239,12 +449,9 @@ function ListTotal({ gifts }: { gifts: GiftOwnerView[] }) {
 /**
  * One of the owner's gifts, and its place in the arrangement.
  *
- * A drag starts from the grip and nowhere else, so swiping a long list on a
- * phone scrolls it rather than picking a row up. The grip is a visible,
- * focusable button (rule 12): Space picks the gift up, the arrow keys move it,
- * Space drops it and Escape puts it back. `touch-none` on the grip alone stops
- * the browser claiming a touch there as a scroll. A row being edited cannot be
- * dragged.
+ * A drag starts from the {@link Grip} and nowhere else. From the keyboard, the
+ * arrow keys carry the gift past the end of its group into the next one. A row
+ * being edited cannot be dragged.
  *
  * Nor can any row while a drop is still saving. A second drop would be built
  * on the first one's unconfirmed order: if the first then failed, its rollback
@@ -253,6 +460,7 @@ function ListTotal({ gifts }: { gifts: GiftOwnerView[] }) {
  */
 function OwnerGiftRow({
   gift,
+  group,
   index,
   saving,
   sections,
@@ -260,6 +468,8 @@ function OwnerGiftRow({
   queryClient,
 }: {
   gift: GiftOwnerView;
+  /** The droppable id of the group the row is in. */
+  group: string;
   index: number;
   saving: boolean;
   sections: ListSection[];
@@ -267,7 +477,14 @@ function OwnerGiftRow({
   queryClient: QueryClient;
 }) {
   const [editing, setEditing] = useState(false);
-  const { ref, handleRef, isDragSource } = useSortable({ id: gift.id, index, disabled: editing || saving });
+  const { ref, handleRef, isDragSource } = useSortable({
+    id: gift.id,
+    index,
+    group,
+    type: GIFT,
+    accept: GIFT,
+    disabled: editing || saving,
+  });
   const priceText = formatMoney(gift.price);
 
   if (editing) {
@@ -286,14 +503,7 @@ function OwnerGiftRow({
 
   return (
     <li ref={ref} className={`flex items-start gap-2 bg-white py-3 pl-2 pr-4${isDragSource ? " shadow-lg" : ""}`}>
-      <button
-        ref={handleRef}
-        type="button"
-        aria-label={`Reorder ${gift.name}`}
-        className="flex h-10 w-8 md:h-8 md:w-6 shrink-0 cursor-grab touch-none items-center justify-center rounded text-gray-400 hover:bg-gray-100 hover:text-gray-600 active:cursor-grabbing"
-      >
-        <GripIcon />
-      </button>
+      <Grip label={`Reorder ${gift.name}`} handleRef={handleRef} />
       <div className="flex min-w-0 flex-1 flex-col gap-2 md:flex-row md:items-center md:justify-between">
         <div className="min-w-0 md:flex-1">
           <GiftInfo name={gift.name} description={gift.description} url={gift.url} price={gift.price} />
@@ -313,21 +523,6 @@ function OwnerGiftRow({
         </div>
       </div>
     </li>
-  );
-}
-
-/** Six dots, the conventional mark for "drag me". The grip's name is on the
- * button, so the picture is hidden from assistive technology. */
-function GripIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 10 16" className="h-4 w-2.5" fill="currentColor">
-      <circle cx="2" cy="2" r="1.5" />
-      <circle cx="8" cy="2" r="1.5" />
-      <circle cx="2" cy="8" r="1.5" />
-      <circle cx="8" cy="8" r="1.5" />
-      <circle cx="2" cy="14" r="1.5" />
-      <circle cx="8" cy="14" r="1.5" />
-    </svg>
   );
 }
 
