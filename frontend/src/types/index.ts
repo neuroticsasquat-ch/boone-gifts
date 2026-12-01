@@ -439,8 +439,11 @@ export interface BudgetRollup {
  * a write, never built or read inside. `keeper` is the account the list is kept
  * on for a `person` or `absent` giftee, null for an `owner`. `list_count` is
  * how many lists in scope resolve to this giftee — a row names its list only
- * when that is more than one. `budget` is this giftee's own rollup, counted
- * over that giftee's lists and the viewer's own claims alone.
+ * when that is more than one. `lists` names those lists, by name then id, so the
+ * card can link to each (NEU-2663) — empty for a giftee kept only by a budget
+ * whose lists have all left, and always `list_count` long. `budget` is this
+ * giftee's own rollup, counted over that giftee's lists and the viewer's own
+ * claims alone.
  */
 export interface Giftee {
   key: string;
@@ -448,6 +451,7 @@ export interface Giftee {
   name: string;
   keeper: string | null;
   list_count: number;
+  lists: { id: number; name: string }[];
   budget: BudgetRollup;
 }
 

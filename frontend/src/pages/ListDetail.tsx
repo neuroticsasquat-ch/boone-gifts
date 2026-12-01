@@ -111,12 +111,29 @@ export function ListDetail() {
   }, [share, notOwner, stripShare]);
 
   if (isLoading) return <Spinner />;
-  if (error || !list) return (
-    <div className="text-center py-12">
-      <p className="text-red-600">Failed to load list.</p>
-      <button onClick={() => refetch()} className="mt-2 text-sm text-blue-600 hover:underline">Try again</button>
-    </div>
-  );
+  if (error || !list) {
+    // 403 and 404 are the same answer to the viewer — the backend will not say
+    // which, and neither does this. A list reached from a shopping tab after
+    // its owner stopped sharing it lands here (NEU-2663), and "Try again" is
+    // only offered where trying again could work. No response at all is not a
+    // refusal, so it keeps the retry.
+    const status = isAxiosError(error) ? error.response?.status : undefined;
+    const unreachable = status === 403 || status === 404;
+    return (
+      <div className="text-center py-12">
+        <p className="text-red-600">
+          {unreachable
+            ? "This list doesn't exist, or it isn't shared with you."
+            : "Failed to load list."}
+        </p>
+        {unreachable ? (
+          <BackControl fallback={BACK_TO_LISTS} className="mt-2 inline-block" />
+        ) : (
+          <button onClick={() => refetch()} className="mt-2 text-sm text-blue-600 hover:underline">Try again</button>
+        )}
+      </div>
+    );
+  }
 
   const isOwner = user !== null && isOwnerView(list, user.id);
   return (

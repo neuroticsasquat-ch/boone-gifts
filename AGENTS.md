@@ -403,6 +403,12 @@ agreeing on `(owner_id, account_person_id, recipient_name)` are one giftee.
   budget whose lists have left the scope — share revoked, item removed, recipient renamed — visible
   as an empty, labelled, removable group: nothing that counts toward `allocated` may be invisible.
   Order: giftees with a shopping row first, then the rest, each half by name then key
+- **Each giftee names its lists** (NEU-2663): `lists`, an array of `{ id, name }` for the lists in
+  scope that resolve to it, by name (case-insensitive) then id. It is appended in the same loop
+  that counts `list_count`, so `len(lists) == list_count` always; a giftee kept only by an
+  orphaned budget row carries `[]`. It rides on every `BudgetBlock`, the giftee budget writes
+  included, so a write never strips a card's links. It discloses nothing new: a source-2 list the
+  caller can no longer view already has its id and name on the caller's own shopping rows
 - **The rollup grew**: `allocated` (sum of the caller's giftee budgets in scope), `unallocated`
   (`amount − allocated`, null when `amount` is; may be negative — over-allocation is reported,
   never refused), `target` (`amount` when set, else `allocated` when any giftee budget exists,
@@ -713,7 +719,7 @@ src/
 | `/lists` | `Lists` | My lists + everything shared with me, under the actionable banner. Header controls: folder filter, sort, group by — held in the URL as `?folder=` · `?sort=` · `?group=`, all `replace` (plus the strip's `?occasions=all`). **Active only** — the archive is its own page, linked at the foot |
 | `/lists/archive` | `ListsArchive` | Archived lists (owned and shared) and archived folders. Read-only: rows link to the detail pages that own unarchive |
 | `/lists/new` | `CreateList` | Also shows "Share with families" checkboxes |
-| `/lists/:id` | `ListDetail` | Owner view or viewer/claimer view. No tab bar: header, then the gifts. Gift `?sort=` (both views) and `?filter=` (viewer only) are `replace`. Owner header carries the sharing summary line (informational) and an action bar holding **Sharing…**, Add to a folder…, Edit, Archive and Delete — the bar collapses to one `Actions` disclosure below `md` (ADR 0016); a viewer's header holds the folder action alone, visible at every width |
+| `/lists/:id` | `ListDetail` | Owner view or viewer/claimer view. No tab bar: header, then the gifts. Gift `?sort=` (both views) and `?filter=` (viewer only) are `replace`. Owner header carries the sharing summary line (informational) and an action bar holding **Sharing…**, Add to a folder…, Edit, Archive and Delete — the bar collapses to one `Actions` disclosure below `md` (ADR 0016); a viewer's header holds the folder action alone, visible at every width. A read refused or missing (403 or 404) says "This list doesn't exist, or it isn't shared with you." with a back control and no retry; any other failure keeps "Failed to load list." and **Try again** (NEU-2663) |
 | `/people` | `People` | The People tab: families, then individuals, under the actionable banner |
 | `/people/:id` | `ConnectionProfile` | |
 | `/people/families/:id` | `FamilyDetail` | Members, **active** occasions, invites, rename, delete, leave |
@@ -955,7 +961,13 @@ viewer's rows beneath that. `lib/giftees.ts` holds the rules:
 - `gifteeLabel` is the name alone unless another giftee in scope shares it (case-insensitive), in
   which case the keeper is added in the words `attribution.ts` already uses — "Gran · Tom's
   account", "Beth · kept by Tom". Two owners with one name stay identical.
-- A row shows a muted `from {list name}` only when its giftee's `list_count` is greater than one.
+- A row shows a muted `from {list name}` only when its giftee's `list_count` is greater than one;
+  the name is a link to that row's list (NEU-2663).
+- **Under each heading, every one of the giftee's `lists` is a link to `/lists/{id}`** (NEU-2663),
+  whether or not anything is claimed — the empty card is where a way back to the list matters most.
+  The heading itself stays unlinked (`CONTEXT.md` rule 3). Every link is a plain push, so the list
+  page's back control reads `← Back` and returns to the tab. A link can lead to a list no longer
+  shared with the viewer (a claim kept after an unshare); the list page answers that truthfully.
 
 - **Only ever the viewer's own claims.** The endpoints take no parameter that could widen it, so this
   is structural rather than a filter applied here (`CONTEXT.md` rule 2).

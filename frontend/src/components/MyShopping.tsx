@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { updateClaim } from "../api/claims";
@@ -105,15 +106,21 @@ export function MyShopping({ scope }: { scope: ShoppingScope }) {
 }
 
 /**
- * One giftee's card: the heading, their budget line, and the viewer's rows for
- * them — or one muted sentence when there are none yet.
+ * One giftee's card: the heading, a link to each of their lists, their budget
+ * line, and the viewer's rows for them — or one muted sentence when there are
+ * none yet.
+ *
+ * The list links show whether or not anything is claimed (NEU-2663): an empty
+ * card is where a way back to the list matters most. The heading itself stays
+ * unlinked — a person heading leads nowhere (`CONTEXT.md` rule 3), and a
+ * giftee with several lists has no single destination anyway.
  *
  * A row names its list only when this giftee has more than one list in scope
  * (decision 9): the common one-list giftee stays as clean as the list-grouped
  * card it replaced. A group with no giftee behind it — a stray item the server
- * should never send — has no budget line and no `list_count`, so its rows
- * name their list and its heading is the list's name, the one true thing in
- * hand.
+ * should never send — has no budget line, no list links and no `list_count`,
+ * so its rows name their list and its heading is the list's name, the one true
+ * thing in hand.
  */
 function GifteeCard({
   group,
@@ -136,6 +143,22 @@ function GifteeCard({
     <div className="overflow-hidden rounded-lg bg-white shadow">
       <div className="border-b border-gray-200 bg-gray-50 px-4 py-2">
         <h3 className="text-sm font-semibold text-gray-700">{heading}</h3>
+        {giftee && giftee.lists.length > 0 && (
+          // Not a <ul>: the card's list items are its claimed rows.
+          <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs">
+            {giftee.lists.map((list) => (
+              // A push, never a replace: the tab is pushed URL state, so the
+              // list page's back control returns to this tab.
+              <Link
+                key={list.id}
+                to={`/lists/${list.id}`}
+                className="text-blue-600 hover:underline"
+              >
+                {list.name}
+              </Link>
+            ))}
+          </div>
+        )}
         {giftee && (
           <div className="mt-1">
             <GifteeBudgetLine giftee={giftee} overall={overall} scope={scope} />
@@ -307,7 +330,14 @@ function ShoppingRow({
             {/* Only when this giftee has more than one list in scope: a
                 second "Christmas list" for the same person is the case the
                 name is for (decision 9). */}
-            {showList && <span className="text-xs text-gray-400">from {item.list_name}</span>}
+            {showList && (
+              <span className="text-xs text-gray-400">
+                from{" "}
+                <Link to={`/lists/${item.list_id}`} className="text-blue-600 hover:underline">
+                  {item.list_name}
+                </Link>
+              </span>
+            )}
           </div>
 
           {item.description && (

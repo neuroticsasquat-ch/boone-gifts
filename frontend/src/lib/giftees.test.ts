@@ -22,6 +22,7 @@ function giftee(overrides: Partial<Giftee>): Giftee {
     name: "Jane",
     keeper: null,
     list_count: 1,
+    lists: [{ id: 10, name: "Jane's Wishlist" }],
     budget: rollup,
     ...overrides,
   };

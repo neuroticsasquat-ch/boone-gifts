@@ -1738,6 +1738,66 @@ describe("ListDetail back control", () => {
 
     expect(await screen.findByText("address: /folders/5")).toBeInTheDocument();
   });
+
+  // NEU-2663 criterion 12: a list opened from a My shopping tab goes back to
+  // that tab, because the tab is pushed URL state and the link is a push.
+  it("returns to the shopping tab it was opened from", async () => {
+    server.use(http.get(`${API}/lists/1`, () => HttpResponse.json(viewerListDetail)));
+
+    renderListDetail(viewerToken, { arriveFrom: "/folders/5?tab=shopping" });
+    await userEvent.click(screen.getByRole("button", { name: "arrive" }));
+
+    await userEvent.click(await screen.findByRole("button", { name: "\u2190 Back" }));
+
+    expect(await screen.findByText("address: /folders/5?tab=shopping")).toBeInTheDocument();
+  });
+});
+
+describe("ListDetail when the list can't be read", () => {
+  // NEU-2663 criterion 13: a refused or missing list reads the same, and offers
+  // a way back rather than a retry that can never succeed.
+  it.each([403, 404])("says the list isn't there or isn't shared on a %i", async (status) => {
+    server.use(
+      http.get(`${API}/lists/1`, () => HttpResponse.json({ detail: "Nope" }, { status })),
+    );
+
+    renderListDetail(viewerToken);
+
+    expect(
+      await screen.findByText("This list doesn't exist, or it isn't shared with you."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "\u2190 Back to Lists" })).toHaveAttribute(
+      "href",
+      "/lists",
+    );
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Failed to load list.")).not.toBeInTheDocument();
+  });
+
+  // Criterion 14: anything else may pass, so it keeps the retry.
+  it("offers a retry on a server error", async () => {
+    server.use(
+      http.get(`${API}/lists/1`, () => HttpResponse.json({ detail: "Boom" }, { status: 500 })),
+    );
+
+    renderListDetail(viewerToken);
+
+    expect(await screen.findByText("Failed to load list.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(
+      screen.queryByText("This list doesn't exist, or it isn't shared with you."),
+    ).not.toBeInTheDocument();
+  });
+
+  // No response at all is not a refusal: retrying can work.
+  it("offers a retry when no response comes back", async () => {
+    server.use(http.get(`${API}/lists/1`, () => HttpResponse.error()));
+
+    renderListDetail(viewerToken);
+
+    expect(await screen.findByText("Failed to load list.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
 });
 
 describe("ListDetail — the sharing modal lives at ?share=open", () => {

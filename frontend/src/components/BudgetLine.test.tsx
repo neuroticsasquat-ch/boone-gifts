@@ -36,6 +36,7 @@ function giftee(overrides: Partial<Giftee> = {}): Giftee {
     name: "Gran",
     keeper: null,
     list_count: 1,
+    lists: [{ id: 10, name: "Gran's List" }],
     budget: rollup({ amount: null, spent: "0.00", remaining: null, bought_count: 0, total_count: 0 }),
     ...overrides,
   };
