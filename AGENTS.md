@@ -87,7 +87,8 @@ app/
   auth/                # /auth login, register, refresh, logout, profile
   users/               # /users CRUD (admin-only)
   invites/             # /invites CRUD (admin-only)
-  lists/               # /lists CRUD, filter logic, owner vs viewer responses
+  lists/               # /lists CRUD, filter logic, owner vs viewer responses,
+                       # and the owner's arrangement write
   gifts/               # /lists/{id}/gifts CRUD + claim/unclaim/purchase
   claims/              # PATCH /claims/{id} + every claim query; the claim is its own
                        # entity (ADR 0003) and files under one occasion (NEU-1269)
@@ -428,6 +429,7 @@ agreeing on `(owner_id, account_person_id, recipient_name)` are one giftee.
 ## Data model notes
 - **Lists carry a recipient**: `recipient_name` alone, meaning one thing — a person with no account. Read `GiftList.kept_for_absent_person` rather than testing the column. The co-resident case that `recipient_has_account = true` used to cover is an account person now (dropped in `e2b7d4a91c53`)
 - **Lists may instead carry an account person**: `account_person_id`, mutually exclusive with `recipient_name` (both null is a legal household list). See "Shared accounts" below
+- **Gifts carry their place in the list's arrangement**: `gifts.position`, 0-based, no unique constraint; `GiftList.gifts` reads in `(position, id)` order, so `GET /lists/{id}` returns the gifts in the owner's order to the owner and every viewer alike (ADR 0019, NEU-2670). A new gift is appended (`app/gifts/repository.py:next_position`). The only thing that moves an existing gift is `PUT /lists/{id}/arrangement` — `OwnedList`-gated, body `{ "unsectioned": [gift ids], "sections": [] }`, **200** with `GiftListDetailOwner`, renumbering `0..n-1` in the order given. It is a **whole write, never a move**: unless `unsectioned` names exactly the list's gifts, each once, it answers **409** "This list has changed." and writes nothing; any `sections` entry is a 409 too until lists have sections (NEU-2672). No claim, purchase or share writes `position`, so the order cannot disclose a claim (`CONTEXT.md` invariant 12). The **My shopping** tabs do not read it: they keep ordering by gift id
 - **Migrations** (chain order):
 
 | Migration ID | Description |
@@ -454,6 +456,7 @@ agreeing on `(owner_id, account_person_id, recipient_name)` are one giftee.
 | `f6b2c9e41a58` | `occasion_archive_prompts` table |
 | `b3e8d1c7a925` | `giftee_budgets` table |
 | `c7a4e2f91d38` | `gifts.is_multiple`, `claims.is_exclusive` (backfilled true); `unique (gift_id)` → `uq_claims_gift_user` + partial `uq_claims_gift_exclusive`. Downgrade **refuses** while any gift holds two claims |
+| `e5b1d8a3c726` | `gifts.position`, **backfilled** per list as the 0-based rank by id ("As added"). Added NOT NULL with a server default rather than tightened by a batch, which `claims.gift_id` forbids |
 
 ## Testing
 - ~1078 test functions across 69 files

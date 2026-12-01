@@ -457,3 +457,38 @@ def test_a_twice_claimed_multiple_gift_reads_blind_to_its_owner(
     assert updated.status_code == 200
     _assert_blind(updated.json())
     assert updated.json()["is_multiple"] is False
+
+
+def test_claiming_unclaiming_and_purchasing_never_move_a_gift(
+    client, db, member_headers, admin_headers, shared_list
+):
+    """The order a list reads in must not disclose a claim (CONTEXT.md
+    invariants 1 and 12): only the owner's own arrangement write moves a gift."""
+    ids = [
+        client.post(
+            f"/lists/{shared_list.id}/gifts", headers=member_headers, json={"name": name}
+        ).json()["id"]
+        for name in ("Kettle", "Book", "Scarf")
+    ]
+    arranged = client.put(
+        f"/lists/{shared_list.id}/arrangement",
+        headers=member_headers,
+        json={"unsectioned": ids[::-1], "sections": []},
+    )
+    assert arranged.status_code == 200
+
+    def positions():
+        return db.execute(
+            sqlalchemy.select(Gift.id, Gift.position)
+            .where(Gift.list_id == shared_list.id)
+            .order_by(Gift.id)
+        ).all()
+
+    before = positions()
+    gift_url = f"/lists/{shared_list.id}/gifts"
+    assert client.post(f"{gift_url}/{ids[0]}/claim", headers=admin_headers).status_code == 201
+    assert client.post(f"{gift_url}/{ids[0]}/purchase", headers=admin_headers).status_code == 200
+    assert client.post(f"{gift_url}/{ids[1]}/claim", headers=admin_headers).status_code == 201
+    assert client.delete(f"{gift_url}/{ids[1]}/claim", headers=admin_headers).status_code == 200
+
+    assert positions() == before

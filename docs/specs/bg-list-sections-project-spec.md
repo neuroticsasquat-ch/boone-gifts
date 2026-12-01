@@ -231,8 +231,9 @@ gifts
   `(position, id)`.
 - **Two migrations, one per milestone.**
   1. `gifts.position`, backfilled per list as the 0-based rank by `id`, which is today's "As added"
-     order. Added nullable, backfilled, then made not null in the same revision
-     (`render_as_batch`).
+     order. Added not null with a server default of 0, then backfilled, in one revision
+     (`e5b1d8a3c726`). Not added nullable and tightened afterwards: tightening needs a batch
+     recreate of `gifts`, which SQLite refuses while `claims.gift_id` points at it.
   2. `list_sections`, and `gifts.section_id` null on every row.
   Each gets a `tests/integration/test_migration_*.py` that runs the real revision, checks the
   backfill, and runs the downgrade.

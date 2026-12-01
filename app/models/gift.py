@@ -26,6 +26,14 @@ class Gift(Base):
     # claimed (NEU-2662). It is not claim state — the owner sets it and reads it
     # back — and changing it never consults the claims the gift holds.
     is_multiple: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Where the owner put this gift in their list's arrangement, 0-based (ADR
+    # 0019). Read order is `(position, id)`: there is no unique constraint, so
+    # a tie means "in the order they were added". Only two things write it —
+    # creating a gift, which appends it (`app/gifts/repository.py`), and the
+    # owner's whole arrangement write. No claim, purchase or share ever moves
+    # a gift (CONTEXT.md invariant 12). The default only serves rows built
+    # outside the service, such as test and seed fixtures.
+    position: Mapped[int] = mapped_column(default=0)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 

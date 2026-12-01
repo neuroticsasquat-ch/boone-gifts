@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.account import service as account_service
 from app.claims import repository as claims_repo
 from app.claims import service as claim_service
+from app.gifts import repository as gift_repo
 from app.list_occasions import service as list_occasion_service
 from app.lists import repository as repo
 from app.models.gift_list import GiftList
@@ -14,8 +15,11 @@ from app.schemas.gift_list import (
     GiftListDetailViewer,
     GiftListRead,
     GiftListViewerRead,
+    ListArrangement,
 )
 from app.services.exceptions import BadRequestError, ConflictError
+
+LIST_CHANGED_MESSAGE = "This list has changed."
 
 RECIPIENT_EXCLUSIVE_MESSAGE = (
     "A list is for an account person or for someone with no account, not both."
@@ -184,6 +188,35 @@ def update_list(db: Session, gift_list: GiftList, updates: dict) -> GiftList:
     if "account_person_id" in updates:
         account_service.get_owned_person_id(db, gift_list.owner_id, updates["account_person_id"])
     return repo.update_list(db, gift_list, updates)
+
+
+def arrange_list(
+    db: Session, gift_list: GiftList, arrangement: ListArrangement
+) -> GiftListDetailOwner:
+    """Write the owner's whole arrangement of the list (ADR 0019).
+
+    The body proves its own freshness by naming what is on the list: unless it
+    names exactly the list's gifts, each once, it was built from a page that
+    has gone stale, and it is refused with nothing written. Merging it instead
+    would land a gift somewhere the owner did not put it, silently. Lists have
+    no sections yet (NEU-2672), so any section named is one the list does not
+    hold.
+
+    Two pages that both name every gift do not conflict: the later write wins,
+    and each page showed its owner exactly the order it saved.
+
+    Raises:
+        ConflictError: The body does not name exactly the list's gifts, or
+            names a section.
+    """
+    by_id = {gift.id: gift for gift in gift_list.gifts}
+    if arrangement.sections or sorted(arrangement.unsectioned) != sorted(by_id):
+        raise ConflictError(LIST_CHANGED_MESSAGE)
+    gift_repo.set_positions(db, [by_id[gift_id] for gift_id in arrangement.unsectioned])
+    # The collection was loaded in the old order; reload it so the answer reads
+    # in the order just written.
+    db.expire(gift_list, ["gifts"])
+    return GiftListDetailOwner.model_validate(gift_list)
 
 
 def delete_list(db: Session, gift_list: GiftList) -> None:

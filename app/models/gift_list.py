@@ -31,7 +31,13 @@ class GiftList(Base):
 
     account_person: Mapped[AccountPerson | None] = relationship("AccountPerson", lazy="selectin")
 
-    gifts: Mapped[list[Gift]] = relationship("Gift", lazy="selectin", cascade="all, delete-orphan")
+    # In the owner's arrangement (ADR 0019), for every reader of the list.
+    gifts: Mapped[list[Gift]] = relationship(
+        "Gift",
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        order_by="[Gift.position, Gift.id]",
+    )
 
     @property
     def owner_name(self) -> str:
