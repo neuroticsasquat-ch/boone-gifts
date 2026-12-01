@@ -187,6 +187,15 @@ export interface GiftListDetailOwner {
   updated_at: string;
 }
 
+/** `PUT /lists/{id}/arrangement` — the whole arrangement, never a move
+ * (ADR 0019). It names every gift the list holds, each once; anything else is
+ * refused with a 409. Built by `lib/arrangement.ts`. `sections` stays empty
+ * until lists have sections (NEU-2672). */
+export interface ListArrangement {
+  unsectioned: number[];
+  sections: { id: number; gift_ids: number[] }[];
+}
+
 export interface GiftListDetailViewer {
   id: number;
   name: string;

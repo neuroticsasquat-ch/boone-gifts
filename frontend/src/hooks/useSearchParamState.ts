@@ -110,3 +110,30 @@ export function useEnumSearchParam<T extends string>(
 
   return [recognised ? (raw as T) : fallback, setValue];
 }
+
+/**
+ * Removes `key` from the address, with a replace, whenever it appears.
+ *
+ * For a key that means nothing on this page, though it may on a sibling: the
+ * owner's list page has no sort, so a `?sort=` carried in from an old link or
+ * a viewer's address is a dead parameter. It is scrubbed for the reason
+ * {@link useEnumSearchParam} heals a value it does not recognise (rule 8): what
+ * the link says and what the page shows must not disagree. A replace, so Back
+ * never reaches the address with the key still on it.
+ */
+export function useStrippedSearchParam(key: string): void {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const present = searchParams.has(key);
+
+  useEffect(() => {
+    if (!present) return;
+    setSearchParams(
+      (current) => {
+        const params = new URLSearchParams(current);
+        params.delete(key);
+        return params;
+      },
+      { replace: true },
+    );
+  }, [key, present, setSearchParams]);
+}

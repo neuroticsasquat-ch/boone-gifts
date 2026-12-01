@@ -14,6 +14,7 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
+    "@dnd-kit/react": "^0.5.3",
     "@sentry/react": "^11.17.0",
     "@tanstack/react-query": "^5.108.4",
     "axios": "^1.21.1",

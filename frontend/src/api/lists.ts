@@ -3,6 +3,7 @@ import type {
   GiftList,
   GiftListDetailOwner,
   GiftListDetailViewer,
+  ListArrangement,
   ShareTargetFamily,
 } from "../types";
 
@@ -48,6 +49,16 @@ export async function updateList(
   },
 ): Promise<GiftList> {
   const response = await apiClient.put<GiftList>(`/lists/${id}`, data);
+  return response.data;
+}
+
+/**
+ * Save the owner's arrangement of the list (ADR 0019). Answers with the owner's
+ * list detail; 409 when the body no longer names exactly the list's gifts,
+ * which means the page is stale.
+ */
+export async function arrangeList(id: number, arrangement: ListArrangement): Promise<GiftListDetailOwner> {
+  const response = await apiClient.put<GiftListDetailOwner>(`/lists/${id}/arrangement`, arrangement);
   return response.data;
 }
 
