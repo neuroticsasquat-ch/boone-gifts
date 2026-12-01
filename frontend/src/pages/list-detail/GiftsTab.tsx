@@ -490,6 +490,11 @@ function OwnerGiftRow({
   );
 }
 
+/** An edit form's optional field as the update should carry it: blank is null. */
+function blankToNull(value: string): string | null {
+  return value.trim() === "" ? null : value;
+}
+
 function EditGiftRow({
   gift,
   listId,
@@ -508,7 +513,7 @@ function EditGiftRow({
   const [isMultiple, setIsMultiple] = useState(gift.is_multiple);
 
   const mutation = useMutation({
-    mutationFn: (data: { name?: string; description?: string; url?: string; price?: string | null; is_multiple: boolean }) =>
+    mutationFn: (data: { name?: string; description?: string | null; url?: string | null; price?: string | null; is_multiple: boolean }) =>
       updateGift(listId, gift.id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["list", listId] });
@@ -521,11 +526,12 @@ function EditGiftRow({
     e.preventDefault();
     mutation.mutate({
       name,
-      description: description || undefined,
-      url: url || undefined,
-      // A cleared price is sent as null: omitted, the server would read it as
-      // "leave it alone", and the list total would keep counting it (NEU-2665).
-      price: price.trim() === "" ? null : price,
+      // An emptied field is sent as null: omitted, the server reads it as
+      // "leave it alone" and the old value survives the save. For the price
+      // that would also keep it in the list total (NEU-2665).
+      description: blankToNull(description),
+      url: blankToNull(url),
+      price: blankToNull(price),
       // Always sent, so unticking is a write rather than an omission the
       // server would read as "leave it alone".
       is_multiple: isMultiple,

@@ -6,7 +6,7 @@ export async function createGift(listId: number, data: { name: string; descripti
   return response.data;
 }
 
-export async function updateGift(listId: number, giftId: number, data: { name?: string; description?: string; url?: string; price?: string | null; is_multiple?: boolean }): Promise<Gift | GiftOwnerView> {
+export async function updateGift(listId: number, giftId: number, data: { name?: string; description?: string | null; url?: string | null; price?: string | null; is_multiple?: boolean }): Promise<Gift | GiftOwnerView> {
   const response = await apiClient.put(`/lists/${listId}/gifts/${giftId}`, data);
   return response.data;
 }
