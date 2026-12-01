@@ -37,3 +37,37 @@ export function formatMoney(value: string | null | undefined): string | null {
   if (!Number.isFinite(amount)) return null;
   return FORMATTER.format(amount);
 }
+
+/**
+ * The sum of some money strings, and how many of them had no amount to add.
+ *
+ * An entry is **missing** when `formatMoney` would show nothing for it — absent,
+ * blank or unparseable — so "is there an amount here?" has one answer across
+ * this module. A missing entry adds nothing and is counted; a recorded `0` is an
+ * amount and is not missing.
+ *
+ * Each amount is added in whole cents. Prices arrive with at most two decimals
+ * (`Numeric(10, 2)`), so rounding each to cents is exact, and a sum of integers
+ * cannot drift the way `0.1 + 0.2` does.
+ *
+ * `total` is a two-decimal string, ready for `formatMoney`, or `null` when no
+ * entry had an amount — never `"0.00"` for a sum of nothing, which would read
+ * as a figure rather than an absence.
+ */
+export function sumMoney(values: readonly (string | null | undefined)[]): {
+  total: string | null;
+  missing: number;
+} {
+  let cents: number = 0;
+  let counted: number = 0;
+  let missing: number = 0;
+  for (const value of values) {
+    if (formatMoney(value) === null) {
+      missing += 1;
+      continue;
+    }
+    cents += Math.round(Number(value) * 100);
+    counted += 1;
+  }
+  return { total: counted === 0 ? null : (cents / 100).toFixed(2), missing };
+}
