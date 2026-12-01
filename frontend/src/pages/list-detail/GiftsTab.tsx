@@ -5,7 +5,7 @@ import { isAxiosError } from "axios";
 import { createGift, updateGift, deleteGift, claimGift, unclaimGift, purchaseGift, unpurchaseGift } from "../../api/gifts";
 import { fetchUrlMeta } from "../../api/meta";
 import type { ClaimOccasion, GiftListDetailOwner, GiftListDetailViewer, GiftOwnerView, Gift } from "../../types";
-import { formatMoney } from "../../lib/money";
+import { formatMoney, sumMoney } from "../../lib/money";
 import { allShoppingKey } from "../../lib/shopping";
 import { useTimeout } from "../../hooks/useTimeout";
 import { useEnumSearchParam } from "../../hooks/useSearchParamState";
@@ -110,6 +110,7 @@ function OwnerGifts({
               <option value="price_desc">Price: high → low</option>
             </select>
           </div>
+          <ListTotal gifts={list.gifts} />
           <ul className="divide-y divide-gray-200 rounded-lg bg-white shadow">
             {sortedGifts.map((gift) => (
               <OwnerGiftRow key={gift.id} gift={gift} listId={listId} queryClient={queryClient} />
@@ -118,6 +119,28 @@ function OwnerGifts({
         </>
       )}
     </>
+  );
+}
+
+/** The **list total** (`CONTEXT.md`): what the owner's asking prices add up to,
+ * on a line of its own so it outlives the sort control (NEU-2671). A gift with
+ * no price is left out and counted, so the figure never reads as more complete
+ * than it is; with nothing priced there is no figure at all. */
+function ListTotal({ gifts }: { gifts: GiftOwnerView[] }) {
+  const { total, missing } = useMemo(() => sumMoney(gifts.map((gift) => gift.price)), [gifts]);
+  const totalText = formatMoney(total);
+  if (!totalText) return null;
+  return (
+    <div className="text-right">
+      <p className="text-sm font-medium text-gray-900">Total: {totalText}</p>
+      {missing > 0 && (
+        <p className="text-xs text-gray-500">
+          {missing === 1
+            ? "1 gift without a price isn't included."
+            : `${missing} gifts without a price aren't included.`}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -485,7 +508,7 @@ function EditGiftRow({
   const [isMultiple, setIsMultiple] = useState(gift.is_multiple);
 
   const mutation = useMutation({
-    mutationFn: (data: { name?: string; description?: string; url?: string; price?: string; is_multiple: boolean }) =>
+    mutationFn: (data: { name?: string; description?: string; url?: string; price?: string | null; is_multiple: boolean }) =>
       updateGift(listId, gift.id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["list", listId] });
@@ -500,7 +523,9 @@ function EditGiftRow({
       name,
       description: description || undefined,
       url: url || undefined,
-      price: price || undefined,
+      // A cleared price is sent as null: omitted, the server would read it as
+      // "leave it alone", and the list total would keep counting it (NEU-2665).
+      price: price.trim() === "" ? null : price,
       // Always sent, so unticking is a write rather than an omission the
       // server would read as "leave it alone".
       is_multiple: isMultiple,

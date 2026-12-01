@@ -2271,3 +2271,162 @@ describe("ListDetail — my budget for the list's person (NEU-2664)", () => {
     expect(requested).not.toHaveBeenCalled();
   });
 });
+
+describe("ListDetail — the list total (NEU-2665)", () => {
+  const gift = (id: number, price: string | null, overrides: Record<string, unknown> = {}) => ({
+    id, name: `Gift ${id}`, description: null, url: null, price, is_multiple: false,
+    created_at: "2026-01-01", updated_at: "2026-01-01", ...overrides,
+  });
+
+  function serveList(list: Record<string, unknown>) {
+    server.use(
+      http.get(`${API}/lists/1`, () => HttpResponse.json(list)),
+      http.get(`${API}/connections`, () => HttpResponse.json([])),
+      http.get(`${API}/lists/1/shares`, () => HttpResponse.json([])),
+      http.get(`${API}/lists/1/families`, () => HttpResponse.json([])),
+      http.get(`${API}/folders`, () => HttpResponse.json([])),
+      http.get(`${API}/folders/for-list/1`, () => HttpResponse.json([])),
+    );
+  }
+
+  function serveOwnerGifts(gifts: Record<string, unknown>[]) {
+    serveList({ ...ownerListDetail, gifts });
+  }
+
+  // Criterion 1, 3.
+  it("shows the owner the sum of every priced gift, with no fine print", async () => {
+    serveOwnerGifts([gift(10, "19.99"), gift(11, "5.01"), gift(12, "100")]);
+    renderListDetail(ownerToken);
+
+    expect(await screen.findByText("Total: $125.00")).toBeInTheDocument();
+    expect(screen.queryByText(/without a price/)).not.toBeInTheDocument();
+  });
+
+  // Criterion 2.
+  it("counts the gifts with no price beneath the total", async () => {
+    serveOwnerGifts([gift(10, "19.99"), gift(11, "5.01"), gift(12, "100"), gift(13, null), gift(14, null)]);
+    renderListDetail(ownerToken);
+
+    expect(await screen.findByText("Total: $125.00")).toBeInTheDocument();
+    expect(screen.getByText("2 gifts without a price aren't included.")).toBeInTheDocument();
+  });
+
+  it("says it in the singular for one gift with no price", async () => {
+    serveOwnerGifts([gift(10, "100"), gift(11, null)]);
+    renderListDetail(ownerToken);
+
+    expect(await screen.findByText("Total: $100.00")).toBeInTheDocument();
+    expect(screen.getByText("1 gift without a price isn't included.")).toBeInTheDocument();
+  });
+
+  // Criterion 4.
+  it("shows no total when no gift has a price", async () => {
+    serveOwnerGifts([gift(10, null), gift(11, null)]);
+    renderListDetail(ownerToken);
+
+    expect(await screen.findByText("Gift 10")).toBeInTheDocument();
+    expect(screen.queryByText(/Total:/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/without a price/)).not.toBeInTheDocument();
+  });
+
+  it("shows no total on a list with no gifts", async () => {
+    serveOwnerGifts([]);
+    renderListDetail(ownerToken);
+
+    expect(await screen.findByText("No gifts yet. Add one above.")).toBeInTheDocument();
+    expect(screen.queryByText(/Total:/)).not.toBeInTheDocument();
+  });
+
+  // Criterion 5.
+  it("counts a zero price as a price", async () => {
+    serveOwnerGifts([gift(10, "0"), gift(11, "10")]);
+    renderListDetail(ownerToken);
+
+    expect(await screen.findByText("Total: $10.00")).toBeInTheDocument();
+    expect(screen.queryByText(/without a price/)).not.toBeInTheDocument();
+  });
+
+  // Criterion 7.
+  it("adds a multiple gift once", async () => {
+    serveOwnerGifts([gift(10, "25", { is_multiple: true }), gift(11, "10")]);
+    renderListDetail(ownerToken);
+
+    expect(await screen.findByText("Total: $35.00")).toBeInTheDocument();
+  });
+
+  // Criterion 8: every mutation invalidates the list, and the total is derived
+  // from the refetched payload — so a server that records each write is enough.
+  it("moves with adding, editing, clearing and deleting a price, without a reload", async () => {
+    let gifts: Record<string, unknown>[] = [gift(10, "10.00"), gift(11, null)];
+    serveList(ownerListDetail);
+    server.use(
+      http.get(`${API}/lists/1`, () => HttpResponse.json({ ...ownerListDetail, gifts })),
+      http.post(`${API}/lists/1/gifts`, async ({ request }) => {
+        const body = (await request.json()) as { name: string; price?: string };
+        const created = gift(12, body.price ?? null, { name: body.name });
+        gifts = [...gifts, created];
+        return HttpResponse.json(created, { status: 201 });
+      }),
+      http.put(`${API}/lists/1/gifts/:giftId`, async ({ params, request }) => {
+        // As the server does: an omitted field is left alone, a null clears it.
+        const body = (await request.json()) as { price?: string | null };
+        gifts = gifts.map((g) =>
+          g.id === Number(params.giftId) && "price" in body ? { ...g, price: body.price } : g,
+        );
+        return HttpResponse.json(gifts.find((g) => g.id === Number(params.giftId)));
+      }),
+      http.delete(`${API}/lists/1/gifts/:giftId`, ({ params }) => {
+        gifts = gifts.filter((g) => g.id !== Number(params.giftId));
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    renderListDetail(ownerToken);
+
+    expect(await screen.findByText("Total: $10.00")).toBeInTheDocument();
+    expect(screen.getByText("1 gift without a price isn't included.")).toBeInTheDocument();
+
+    // Add a priced gift.
+    await userEvent.click(screen.getByText("Add a gift"));
+    await userEvent.type(screen.getByLabelText("Name *"), "Kettle");
+    await userEvent.type(screen.getByLabelText("Price"), "15.50");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(await screen.findByText("Total: $25.50")).toBeInTheDocument();
+
+    // Price the unpriced gift: the fine print goes.
+    const unpriced = (await screen.findByText("Gift 11")).closest("li") as HTMLElement;
+    await userEvent.click(within(unpriced).getByRole("button", { name: "Edit" }));
+    await userEvent.type(screen.getByLabelText("Price"), "4.50");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Total: $30.00")).toBeInTheDocument();
+    expect(screen.queryByText(/without a price/)).not.toBeInTheDocument();
+
+    // Clear a price: the gift leaves the total and joins the fine print.
+    const priced = (await screen.findByText("Gift 11")).closest("li") as HTMLElement;
+    await userEvent.click(within(priced).getByRole("button", { name: "Edit" }));
+    await userEvent.clear(screen.getByLabelText("Price"));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Total: $25.50")).toBeInTheDocument();
+    expect(screen.getByText("1 gift without a price isn't included.")).toBeInTheDocument();
+
+    // Delete a gift.
+    const first = (await screen.findByText("Gift 10")).closest("li") as HTMLElement;
+    await userEvent.click(within(first).getByRole("button", { name: "Delete" }));
+    expect(await screen.findByText("Total: $15.50")).toBeInTheDocument();
+  });
+
+  // Criterion 9.
+  it("shows a viewer no total on the same list", async () => {
+    serveList({
+      ...viewerListDetail,
+      gifts: [
+        { ...gift(10, "100"), claim_count: 0, claimed_by_me: false },
+        { ...gift(11, null), claim_count: 0, claimed_by_me: false },
+      ],
+    });
+    renderListDetail(viewerToken);
+
+    expect(await screen.findByText("Gift 10")).toBeInTheDocument();
+    expect(screen.queryByText(/Total:/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/without a price/)).not.toBeInTheDocument();
+  });
+});
