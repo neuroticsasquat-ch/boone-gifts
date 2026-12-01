@@ -463,32 +463,36 @@ def test_claiming_unclaiming_and_purchasing_never_move_a_gift(
     client, db, member_headers, admin_headers, shared_list
 ):
     """The order a list reads in must not disclose a claim (CONTEXT.md
-    invariants 1 and 12): only the owner's own arrangement write moves a gift."""
+    invariants 1 and 12): only the owner's own writes move a gift, whether
+    between positions or between sections."""
+    list_url = f"/lists/{shared_list.id}"
+    books = client.post(
+        f"{list_url}/sections", headers=member_headers, json={"name": "Books"}
+    ).json()["id"]
     ids = [
-        client.post(
-            f"/lists/{shared_list.id}/gifts", headers=member_headers, json={"name": name}
-        ).json()["id"]
+        client.post(f"{list_url}/gifts", headers=member_headers, json={"name": name}).json()["id"]
         for name in ("Kettle", "Book", "Scarf")
     ]
     arranged = client.put(
-        f"/lists/{shared_list.id}/arrangement",
+        f"{list_url}/arrangement",
         headers=member_headers,
-        json={"unsectioned": ids[::-1], "sections": []},
+        json={"unsectioned": [ids[2]], "sections": [{"id": books, "gift_ids": ids[1::-1]}]},
     )
     assert arranged.status_code == 200
 
-    def positions():
+    def placement():
         return db.execute(
-            sqlalchemy.select(Gift.id, Gift.position)
+            sqlalchemy.select(Gift.id, Gift.section_id, Gift.position)
             .where(Gift.list_id == shared_list.id)
             .order_by(Gift.id)
         ).all()
 
-    before = positions()
-    gift_url = f"/lists/{shared_list.id}/gifts"
+    before = placement()
+    assert {section_id for _, section_id, _ in before} == {None, books}
+    gift_url = f"{list_url}/gifts"
     assert client.post(f"{gift_url}/{ids[0]}/claim", headers=admin_headers).status_code == 201
     assert client.post(f"{gift_url}/{ids[0]}/purchase", headers=admin_headers).status_code == 200
     assert client.post(f"{gift_url}/{ids[1]}/claim", headers=admin_headers).status_code == 201
     assert client.delete(f"{gift_url}/{ids[1]}/claim", headers=admin_headers).status_code == 200
 
-    assert positions() == before
+    assert placement() == before

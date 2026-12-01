@@ -12,15 +12,19 @@ router = APIRouter(prefix="/lists/{list_id}/gifts", tags=["gifts"])
 
 @router.post("", response_model=GiftOwnerRead, status_code=status.HTTP_201_CREATED)
 def create_gift(request: GiftCreate, gift_list: OwnedList, db: DbSession):
-    return gift_service.create_gift(
-        db,
-        list_id=gift_list.id,
-        name=request.name,
-        description=request.description,
-        url=request.url,
-        price=request.price,
-        is_multiple=request.is_multiple,
-    )
+    try:
+        return gift_service.create_gift(
+            db,
+            list_id=gift_list.id,
+            name=request.name,
+            description=request.description,
+            url=request.url,
+            price=request.price,
+            is_multiple=request.is_multiple,
+            section_id=request.section_id,
+        )
+    except BadRequestError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
 
 @router.put("/{gift_id}", response_model=GiftOwnerRead)
@@ -31,6 +35,8 @@ def update_gift(gift_id: int, updates: GiftUpdate, gift_list: OwnedList, db: DbS
         )
     except NotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND) from None
+    except BadRequestError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
 
 @router.delete("/{gift_id}", status_code=status.HTTP_204_NO_CONTENT)

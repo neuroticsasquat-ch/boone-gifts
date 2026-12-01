@@ -12,6 +12,7 @@ from app.models.gift_list import GiftList
 from app.models.giftee_budget import GifteeBudget
 from app.models.invite import Invite
 from app.models.list_occasion_share import ListOccasionShare
+from app.models.list_section import ListSection
 from app.models.list_share import ListShare
 from app.models.occasion import Occasion
 from app.models.occasion_archive_prompt import OccasionArchivePrompt
@@ -33,6 +34,7 @@ __all__ = [
     "GifteeBudget",
     "Invite",
     "ListOccasionShare",
+    "ListSection",
     "ListShare",
     "Occasion",
     "OccasionArchivePrompt",

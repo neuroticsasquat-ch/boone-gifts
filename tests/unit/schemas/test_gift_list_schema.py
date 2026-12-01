@@ -194,6 +194,7 @@ def _orm_gift(claims, is_multiple=True):
         url=None,
         price=None,
         is_multiple=is_multiple,
+        section_id=None,
         claims=claims,
         created_at=datetime(2026, 1, 1),
         updated_at=datetime(2026, 1, 1),

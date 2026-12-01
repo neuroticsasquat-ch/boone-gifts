@@ -23,6 +23,7 @@ from app.lists import router as lists
 from app.meta import router as meta
 from app.occasions import router as occasions
 from app.rate_limit import limiter, rate_limit_exceeded_handler
+from app.sections import router as sections
 from app.shares import router as shares
 from app.users import router as users
 
@@ -67,6 +68,7 @@ def create_app() -> FastAPI:
     application.include_router(invites.router)
     application.include_router(lists.router)
     application.include_router(gifts.router)
+    application.include_router(sections.router)
     application.include_router(claims.router)
     application.include_router(shares.router)
     application.include_router(list_occasions.router)

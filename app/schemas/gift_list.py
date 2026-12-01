@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AliasChoices,
     BaseModel,
     Field,
     ValidationInfo,
@@ -11,6 +12,13 @@ from pydantic import (
 )
 
 from app.schemas.claim import OccasionCandidate
+from app.schemas.list_section import ListSectionRead
+
+# The list detail reads its gifts and sections in the owner's arrangement off
+# `GiftList.arranged_gifts` / `arranged_sections` (ADR 0019). The plain names are
+# the fallback for a mapping that states the fields itself.
+_ARRANGED_GIFTS = AliasChoices("arranged_gifts", "gifts")
+_ARRANGED_SECTIONS = AliasChoices("arranged_sections", "sections")
 
 
 class NamedRef(BaseModel):
@@ -98,6 +106,8 @@ class GiftOwnerRead(BaseModel):
     # The owner's own setting, read back to them. Not claim state: nothing here
     # says whether, or how often, the gift has been claimed (ADR 0018).
     is_multiple: bool
+    # Null for an unsectioned gift (NEU-2672).
+    section_id: int | None
     created_at: datetime
     updated_at: datetime
 
@@ -126,6 +136,7 @@ class GiftRead(BaseModel):
     url: str | None
     price: Decimal | None
     is_multiple: bool
+    section_id: int | None
     # Required rather than defaulted, for the reason `my_unpurchased_claim_count`
     # is on `GiftListViewerRead`: a default would let a path that skips the
     # validator below report an unclaimed gift instead of failing.
@@ -166,6 +177,7 @@ class GiftRead(BaseModel):
             "url": data.url,
             "price": data.price,
             "is_multiple": data.is_multiple,
+            "section_id": data.section_id,
             "claim_count": len(data.claims),
             "claimed_by_me": mine is not None,
             "claimed_at": mine.claimed_at if mine else None,
@@ -289,7 +301,10 @@ class GiftListDetailOwner(BaseModel):
     account_person_id: int | None = None
     account_person_name: str | None = None
     is_archived: bool
-    gifts: list[GiftOwnerRead]
+    # Every section, empty ones included, in order; then every gift in the
+    # arrangement: unsectioned first, then section by section.
+    sections: list[ListSectionRead] = Field(validation_alias=_ARRANGED_SECTIONS)
+    gifts: list[GiftOwnerRead] = Field(validation_alias=_ARRANGED_GIFTS)
     created_at: datetime
     updated_at: datetime
 
@@ -314,7 +329,11 @@ class GiftListDetailViewer(BaseModel):
     account_person_id: int | None = None
     account_person_name: str | None = None
     is_archived: bool
-    gifts: list[GiftRead]
+    # Empty sections too: hiding an empty heading is the client's display rule,
+    # not a secret, and a viewer's filter can empty a section the server could
+    # not know about (spec §6.1).
+    sections: list[ListSectionRead] = Field(validation_alias=_ARRANGED_SECTIONS)
+    gifts: list[GiftRead] = Field(validation_alias=_ARRANGED_GIFTS)
     # `suggested`: what the client renders, and counts to decide whether to
     # prompt at all. Two or more means prompt — claiming without asking is what
     # the 400 on the claim endpoint exists to catch.
@@ -340,9 +359,9 @@ class ListArrangement(BaseModel):
     """`PUT /lists/{id}/arrangement` — the whole arrangement, never a move (ADR 0019).
 
     It must name exactly the gifts and sections the list holds now, each once;
-    the service refuses anything else with a 409 rather than merging. Until
-    lists have sections (NEU-2672), `sections` must be empty and `unsectioned`
-    names every gift.
+    the service refuses anything else with a 409 rather than merging. Array
+    order becomes `position`, and each gift's `section_id` is set from where it
+    is named.
     """
 
     unsectioned: list[int]

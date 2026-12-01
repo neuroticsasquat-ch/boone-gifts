@@ -9,6 +9,7 @@ from app.database import Base
 if TYPE_CHECKING:
     from app.models.account_person import AccountPerson
     from app.models.gift import Gift
+    from app.models.list_section import ListSection
     from app.models.user import User
 
 
@@ -38,6 +39,40 @@ class GiftList(Base):
         cascade="all, delete-orphan",
         order_by="[Gift.position, Gift.id]",
     )
+
+    # Every section on the list, empty ones included (NEU-2672). Read
+    # `arranged_sections` and `arranged_gifts` for the order a reader sees.
+    sections: Mapped[list[ListSection]] = relationship(
+        "ListSection",
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        order_by="[ListSection.position, ListSection.id]",
+    )
+
+    @property
+    def arranged_sections(self) -> list[ListSection]:
+        """The sections in the owner's order, `(position, id)`."""
+        return sorted(self.sections, key=lambda section: (section.position, section.id))
+
+    @property
+    def arranged_gifts(self) -> list[Gift]:
+        """The gifts in the owner's arrangement, for every reader of the list:
+        the unsectioned gifts first, then section by section, each group by
+        `(position, id)` (ADR 0019).
+
+        Sorted here rather than in SQL because a gift's group is ordered by its
+        *section's* position, which the gifts table does not hold. Sorting on
+        the loaded values also means a collection loaded before an arrangement
+        write still reads in the order just written."""
+        rank = {section.id: index for index, section in enumerate(self.arranged_sections)}
+        return sorted(
+            self.gifts,
+            key=lambda gift: (
+                -1 if gift.section_id is None else rank.get(gift.section_id, len(rank)),
+                gift.position,
+                gift.id,
+            ),
+        )
 
     @property
     def owner_name(self) -> str:
