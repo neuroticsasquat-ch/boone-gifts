@@ -1,14 +1,16 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
+import toast, { Toaster } from "react-hot-toast";
 import { server } from "../test/mocks/server";
 import { AuthProvider } from "../contexts/AuthContext";
 import { NavigationDepthProvider } from "../contexts/NavigationDepthContext";
 import { ArrivedFrom } from "../test/arrived-from";
 import { NumericId } from "../components/NumericId";
+import { installDragLayout } from "../test/drag-layout";
 import { ListDetail } from "./ListDetail";
 
 const API = "https://boone-gifts-api.localhost";
@@ -108,6 +110,7 @@ function renderListDetail(
           <Address />
         </MemoryRouter>
       </AuthProvider>
+      <Toaster />
     </QueryClientProvider>
   );
 }
@@ -1657,9 +1660,9 @@ describe("ListDetail — the gift filter and sort live in the URL", () => {
     expect(screen.queryByText("Already taken")).not.toBeInTheDocument();
   });
 
-  // Criterion 4, owner branch — and Decision 7: the two branches share `sort`,
-  // while `filter` belongs to the viewer's alone.
-  it("orders the owner's gifts on load at ?sort=price_asc, with no filter control", async () => {
+  // The owner's page always shows the arrangement, so it has no sort, and an
+  // old link's `?sort=` is stripped with a replace (NEU-2671, ADR 0019).
+  it("gives the owner no sort control, and strips ?sort= without adding history", async () => {
     serveList({
       ...ownerListDetail,
       gifts: [
@@ -1668,25 +1671,68 @@ describe("ListDetail — the gift filter and sort live in the URL", () => {
       ],
     });
 
-    renderListDetail(ownerToken, { entries: ["/lists/1?sort=price_asc"] });
+    renderListDetail(ownerToken, { entries: ["/lists", "/lists/1?sort=price_asc"] });
+
+    expect(await screen.findByText("address: /lists/1")).toBeInTheDocument();
+    const grips = screen.getAllByRole("button", { name: /^Reorder / });
+    expect(grips.map((grip) => grip.getAttribute("aria-label"))).toEqual([
+      "Reorder Dear thing",
+      "Reorder Cheap thing",
+    ]);
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+
+    // Replaced, not pushed: one Back press leaves the list.
+    await userEvent.click(screen.getByRole("button", { name: "go back" }));
+    expect(await screen.findByText("address: /lists")).toBeInTheDocument();
+  });
+
+  it("offers a viewer \"List order\" as the default sort", async () => {
+    serveList({ ...viewerListDetail, gifts: [priced({ id: 10, name: "A gift" })] });
+
+    renderListDetail(viewerToken);
+
+    const sort = await screen.findByDisplayValue("List order");
+    expect(within(sort).getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "List order",
+      "Price: low → high",
+      "Price: high → low",
+    ]);
+  });
+
+  // `added` was the default's old URL value. It is no longer one of the
+  // values, so rule 8 heals it to the default and takes it off the address.
+  it("heals a viewer's old ?sort=added to List order", async () => {
+    serveList({ ...viewerListDetail, gifts: [priced({ id: 10, name: "A gift" })] });
+
+    renderListDetail(viewerToken, { entries: ["/lists/1?sort=added"] });
+
+    expect(await screen.findByDisplayValue("List order")).toBeInTheDocument();
+    expect(await screen.findByText("address: /lists/1")).toBeInTheDocument();
+  });
+
+  it("orders a viewer's gifts on load at ?sort=price_asc", async () => {
+    serveList({
+      ...viewerListDetail,
+      gifts: [
+        priced({ id: 10, name: "Dear thing", price: "90.00" }),
+        priced({ id: 11, name: "Cheap thing", price: "5.00" }),
+      ],
+    });
+
+    renderListDetail(viewerToken, { entries: ["/lists/1?sort=price_asc"] });
 
     const rows = await screen.findAllByRole("listitem");
     expect(rows[0]).toHaveTextContent("Cheap thing");
-    expect(screen.queryByRole("option", { name: "Still available" })).not.toBeInTheDocument();
   });
 
   // Criterion 2: a sort is a preference, so Back leaves the list rather than
   // undoing the dropdown.
   it("does not grow history when the gift sort changes", async () => {
-    serveList({
-      ...ownerListDetail,
-      gifts: [priced({ id: 10, name: "A gift" })],
-    });
+    serveList({ ...viewerListDetail, gifts: [priced({ id: 10, name: "A gift" })] });
 
-    renderListDetail(ownerToken, { entries: ["/lists", "/lists/1"] });
+    renderListDetail(viewerToken, { entries: ["/lists", "/lists/1"] });
 
-    const sort = await screen.findByRole("combobox");
-    await userEvent.selectOptions(sort, "price_desc");
+    await userEvent.selectOptions(await screen.findByDisplayValue("List order"), "price_desc");
     expect(await screen.findByText("address: /lists/1?sort=price_desc")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "go back" }));
@@ -1697,19 +1743,195 @@ describe("ListDetail — the gift filter and sort live in the URL", () => {
   // viewer who reorders a list they were deep-linked into still gets the named
   // parent, not a `← Back` pointing at an entry that was never pushed.
   it("leaves the back control alone, since the sort pushed nothing", async () => {
-    serveList({
-      ...ownerListDetail,
-      gifts: [priced({ id: 10, name: "A gift" })],
-    });
+    serveList({ ...viewerListDetail, gifts: [priced({ id: 10, name: "A gift" })] });
 
-    renderListDetail(ownerToken);
+    renderListDetail(viewerToken);
 
-    const sort = await screen.findByRole("combobox");
-    await userEvent.selectOptions(sort, "price_desc");
+    await userEvent.selectOptions(await screen.findByDisplayValue("List order"), "price_desc");
     expect(await screen.findByText("address: /lists/1?sort=price_desc")).toBeInTheDocument();
 
     expect(screen.getByRole("link", { name: "\u2190 Back to Lists" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "\u2190 Back" })).not.toBeInTheDocument();
+  });
+});
+
+describe("ListDetail — dragging gifts into order (NEU-2671)", () => {
+  const gift = (id: number, name: string) => ({
+    id, name, description: null, url: null, price: null, is_multiple: false,
+    created_at: "2026-01-01", updated_at: "2026-01-01",
+  });
+  const alpha = gift(10, "Alpha");
+  const bravo = gift(11, "Bravo");
+  const charlie = gift(12, "Charlie");
+
+  beforeEach(() => {
+    toast.remove();
+    installDragLayout();
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  /** Serves the list, answering each GET with the next of `reads` (the last
+   *  one repeats), and counts the reads. */
+  function serveReads(reads: Record<string, unknown>[]) {
+    let count = 0;
+    server.use(
+      http.get(`${API}/lists/1`, () => HttpResponse.json(reads[Math.min(count++, reads.length - 1)])),
+      http.get(`${API}/connections`, () => HttpResponse.json([])),
+      http.get(`${API}/lists/1/shares`, () => HttpResponse.json([])),
+      http.get(`${API}/lists/1/families`, () => HttpResponse.json([])),
+      http.get(`${API}/folders`, () => HttpResponse.json([])),
+      http.get(`${API}/folders/for-list/1`, () => HttpResponse.json([])),
+    );
+    return () => count;
+  }
+
+  /** Answers the arrangement write only once `release` is called, so a test can
+   *  look at the page while the request is still out. */
+  function holdArrangement(answer: () => Response) {
+    const bodies: unknown[] = [];
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.put(`${API}/lists/1/arrangement`, async ({ request }) => {
+        bodies.push(await request.json());
+        await released;
+        return answer();
+      }),
+    );
+    return { bodies, release };
+  }
+
+  const order = () =>
+    screen.getAllByRole("button", { name: /^Reorder / }).map((grip) => grip.getAttribute("aria-label"));
+
+  /** Space picks the gift up, ArrowDown moves it one place, Space drops it. */
+  async function moveDownOne(name: string) {
+    const user = userEvent.setup();
+    screen.getByRole("button", { name: `Reorder ${name}` }).focus();
+    await user.keyboard(" ");
+    await user.keyboard("{ArrowDown}");
+    await user.keyboard(" ");
+  }
+
+  it("gives every gift a grip named for it", async () => {
+    serveReads([{ ...ownerListDetail, gifts: [alpha, bravo] }]);
+    renderListDetail(ownerToken);
+
+    await screen.findByText("Alpha");
+    expect(order()).toEqual(["Reorder Alpha", "Reorder Bravo"]);
+  });
+
+  it("moves a gift from the keyboard, shows the new order at once and saves it", async () => {
+    serveReads([{ ...ownerListDetail, gifts: [alpha, bravo, charlie] }]);
+    const put = holdArrangement(() =>
+      HttpResponse.json({ ...ownerListDetail, gifts: [bravo, alpha, charlie] }),
+    );
+    renderListDetail(ownerToken);
+    await screen.findByText("Alpha");
+
+    await moveDownOne("Alpha");
+
+    await waitFor(() => expect(put.bodies).toEqual([{ unsectioned: [11, 10, 12], sections: [] }]));
+    // The request is still out, and the page already reads in the new order.
+    expect(order()).toEqual(["Reorder Bravo", "Reorder Alpha", "Reorder Charlie"]);
+
+    put.release();
+    await waitFor(() => expect(order()).toEqual(["Reorder Bravo", "Reorder Alpha", "Reorder Charlie"]));
+  });
+
+  it("puts the old order back and says so when the save fails", async () => {
+    serveReads([{ ...ownerListDetail, gifts: [alpha, bravo, charlie] }]);
+    const put = holdArrangement(() => HttpResponse.json({ detail: "boom" }, { status: 500 }));
+    renderListDetail(ownerToken);
+    await screen.findByText("Alpha");
+
+    await moveDownOne("Alpha");
+    await waitFor(() => expect(put.bodies).toHaveLength(1));
+    expect(order()).toEqual(["Reorder Bravo", "Reorder Alpha", "Reorder Charlie"]);
+
+    put.release();
+    expect(
+      await screen.findByText("Your move was not saved. Something went wrong on our end. Try again in a moment."),
+    ).toBeInTheDocument();
+    expect(order()).toEqual(["Reorder Alpha", "Reorder Bravo", "Reorder Charlie"]);
+  });
+
+  it("refetches the list and says it changed elsewhere on a 409", async () => {
+    const delta = gift(13, "Delta");
+    const reads = serveReads([
+      { ...ownerListDetail, gifts: [alpha, bravo, charlie] },
+      // Someone added Delta on another device while this page sat open.
+      { ...ownerListDetail, gifts: [alpha, bravo, charlie, delta] },
+    ]);
+    const put = holdArrangement(() =>
+      HttpResponse.json({ detail: "This list has changed." }, { status: 409 }),
+    );
+    renderListDetail(ownerToken);
+    await screen.findByText("Alpha");
+
+    await moveDownOne("Alpha");
+    await waitFor(() => expect(put.bodies).toHaveLength(1));
+    put.release();
+
+    expect(
+      await screen.findByText("This list changed somewhere else. Your move was not saved."),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Delta")).toBeInTheDocument();
+    expect(reads()).toBe(2);
+    expect(order()).toEqual(["Reorder Alpha", "Reorder Bravo", "Reorder Charlie", "Reorder Delta"]);
+  });
+
+  // Each drop is built on the order the last one left, so a second drop waits
+  // for the first to be saved rather than stacking on an unconfirmed order.
+  it("takes no second drop while the first is still saving", async () => {
+    serveReads([{ ...ownerListDetail, gifts: [alpha, bravo, charlie] }]);
+    const put = holdArrangement(() =>
+      HttpResponse.json({ ...ownerListDetail, gifts: [bravo, alpha, charlie] }),
+    );
+    renderListDetail(ownerToken);
+    await screen.findByText("Alpha");
+
+    await moveDownOne("Alpha");
+    await waitFor(() => expect(put.bodies).toHaveLength(1));
+    await moveDownOne("Bravo");
+
+    expect(order()).toEqual(["Reorder Bravo", "Reorder Alpha", "Reorder Charlie"]);
+    expect(put.bodies).toHaveLength(1);
+    put.release();
+  });
+
+  // Arranging is a change to the list's content, like adding a gift, which an
+  // archived list still allows (project spec §5.1).
+  it("arranges an archived list", async () => {
+    serveReads([{ ...ownerListDetail, is_archived: true, gifts: [alpha, bravo] }]);
+    const put = holdArrangement(() =>
+      HttpResponse.json({ ...ownerListDetail, is_archived: true, gifts: [bravo, alpha] }),
+    );
+    renderListDetail(ownerToken);
+    await screen.findByText("Alpha");
+
+    await moveDownOne("Alpha");
+
+    await waitFor(() => expect(put.bodies).toEqual([{ unsectioned: [11, 10], sections: [] }]));
+    put.release();
+  });
+
+  it("puts a gift back and saves nothing when Escape cancels the move", async () => {
+    serveReads([{ ...ownerListDetail, gifts: [alpha, bravo, charlie] }]);
+    const put = holdArrangement(() => HttpResponse.json({ ...ownerListDetail, gifts: [alpha, bravo, charlie] }));
+    renderListDetail(ownerToken);
+    await screen.findByText("Alpha");
+
+    const user = userEvent.setup();
+    screen.getByRole("button", { name: "Reorder Alpha" }).focus();
+    await user.keyboard(" ");
+    await user.keyboard("{ArrowDown}");
+    // Mid-drag, Alpha has passed Bravo.
+    await waitFor(() => expect(order()).toEqual(["Reorder Bravo", "Reorder Alpha", "Reorder Charlie"]));
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(order()).toEqual(["Reorder Alpha", "Reorder Bravo", "Reorder Charlie"]));
+    expect(put.bodies).toEqual([]);
   });
 });
 

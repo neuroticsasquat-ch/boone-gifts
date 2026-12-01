@@ -678,7 +678,12 @@ src/
     FolderDetail.tsx    # /folders/:id — the same two tabs for a user's folder
     family-detail/   # OccasionsSection (the family's occasions, its create
                      # action, and the organizer-only rename and archive)
-    list-detail/     # GiftsTab (the page body), SharingSummary (the header's
+    list-detail/     # GiftsTab (the page body: picks the owner's or the
+                     # viewer's gifts, and holds the viewer's), OwnerGifts
+                     # (the owner's gifts: add form, list total, and the rows
+                     # dragged into order by their grips), GiftInfo (a gift's
+                     # name, price and description, as both views show
+                     # them), SharingSummary (the header's
                      # "Shared with …" line, informational only — the control
                      # that opens the sharing modal is the header bar's
                      # `Sharing…` action), FolderPicker (the header's
@@ -706,10 +711,14 @@ src/
                      # shopping.ts — ShoppingScope, the shoppingKey cache key,
                      # shoppingQuery (key + fetcher) and the allShoppingKey prefix;
                      # giftees.ts — how My shopping groups by giftee and labels
-                     # each group, and the "sum of N people's budgets" clause
+                     # each group, and the "sum of N people's budgets" clause;
+                     # arrangement.ts — moveGift, a drop turned into the next
+                     # order and the whole-arrangement write that saves it
   types/index.ts     # Types mirroring the backend Pydantic schemas
   test/
     setup.ts         # Vitest setup (Testing Library + MSW)
+    drag-layout.ts   # installDragLayout — row boxes and browser stubs so a
+                     # test can drag with @dnd-kit/react from the keyboard
     mocks/           # handlers.ts (includes /auth/refresh → 401), server.ts
 ```
 
@@ -726,7 +735,7 @@ src/
 | `/lists` | `Lists` | My lists + everything shared with me, under the actionable banner. Header controls: folder filter, sort, group by — held in the URL as `?folder=` · `?sort=` · `?group=`, all `replace` (plus the strip's `?occasions=all`). **Active only** — the archive is its own page, linked at the foot |
 | `/lists/archive` | `ListsArchive` | Archived lists (owned and shared) and archived folders. Read-only: rows link to the detail pages that own unarchive |
 | `/lists/new` | `CreateList` | Also shows "Share with families" checkboxes |
-| `/lists/:id` | `ListDetail` | Owner view or viewer/claimer view. No tab bar: header, then the gifts. Gift `?sort=` (both views) and `?filter=` (viewer only) are `replace`. Owner header carries the sharing summary line (informational) and an action bar holding **Sharing…**, Add to a folder…, Edit, Archive and Delete — the bar collapses to one `Actions` disclosure below `md` (ADR 0016); the owner's gifts carry the **list total** (`CONTEXT.md`) on a right-aligned line of its own directly above the rows, at every width — `Total: $214.00`, then `{n} gifts without a price aren't included.` (`1 gift … isn't`) when any gift is unpriced, and no line at all when nothing is priced or the list is empty. It is summed on the client from the `["list", id]` payload by `sumMoney` in `lib/money.ts`, in whole cents, so every gift mutation moves it; a viewer sees no total (NEU-2665); a viewer's header holds the folder action alone, visible at every width. A viewer's page carries the **Your budget for {name}** card between header and gifts, when there is an active occasion or a folder of theirs to budget in (NEU-2664). A read refused or missing (403 or 404) says "This list doesn't exist, or it isn't shared with you." with a back control and no retry; any other failure keeps "Failed to load list." and **Try again** (NEU-2663) |
+| `/lists/:id` | `ListDetail` | Owner view or viewer/claimer view. No tab bar: header, then the gifts. The owner's gifts always read in the **arrangement** (`CONTEXT.md`) and have **no sort control**: every row carries a visible grip, a focusable button named "Reorder {gift}", and a drag starts from it alone (mouse, touch, and keyboard — Space, arrows, Space, Escape), via `@dnd-kit/react`. A drop updates the `["list", id]` cache at once and sends `PUT /lists/{id}/arrangement` with the whole order (`lib/arrangement.ts`, ADR 0019); a failure puts the old order back with a toast, and a 409 also refetches and says "This list changed somewhere else. Your move was not saved." A `?sort=` on the owner's page is stripped with a `replace`. A viewer's `?sort=` (`list`, shown as "List order", the default; `price_asc`; `price_desc` — an old `added` heals to `list`) and `?filter=` are `replace` (NEU-2671). Owner header carries the sharing summary line (informational) and an action bar holding **Sharing…**, Add to a folder…, Edit, Archive and Delete — the bar collapses to one `Actions` disclosure below `md` (ADR 0016); the owner's gifts carry the **list total** (`CONTEXT.md`) on a right-aligned line of its own directly above the rows, at every width — `Total: $214.00`, then `{n} gifts without a price aren't included.` (`1 gift … isn't`) when any gift is unpriced, and no line at all when nothing is priced or the list is empty. It is summed on the client from the `["list", id]` payload by `sumMoney` in `lib/money.ts`, in whole cents, so every gift mutation moves it; a viewer sees no total (NEU-2665); a viewer's header holds the folder action alone, visible at every width. A viewer's page carries the **Your budget for {name}** card between header and gifts, when there is an active occasion or a folder of theirs to budget in (NEU-2664). A read refused or missing (403 or 404) says "This list doesn't exist, or it isn't shared with you." with a back control and no retry; any other failure keeps "Failed to load list." and **Try again** (NEU-2663) |
 | `/people` | `People` | The People tab: families, then individuals, under the actionable banner |
 | `/people/:id` | `ConnectionProfile` | |
 | `/people/families/:id` | `FamilyDetail` | Members, **active** occasions, invites, rename, delete, leave |
@@ -1246,9 +1255,13 @@ section that claims to hold everything shared with the viewer.
   organizer-only act; unarchiving is, and that is enforced where it happens.
 
 ### Testing
-- 912 test cases across 61 files, run inside the frontend container via `task fe:test`
+- 967 test cases across 65 files, run inside the frontend container via `task fe:test`
 - CI's `js` job (the shared workflow, `working-directory: frontend`) runs `pnpm run lint`, `typecheck`, `test` and `build` in a clean node environment, and is skipped on a PR that touches nothing under `frontend/`
 - MSW mocks live in `src/test/mocks/handlers.ts` (default `/auth/refresh → 401`); setup in `src/test/setup.ts`
+- **Dragging is tested from the keyboard.** jsdom measures every element as 0×0, so a drag test calls
+  `installDragLayout()` (`src/test/drag-layout.ts`) in a `beforeEach`: it gives each `<li>` a box by its
+  place among its siblings and stubs the browser APIs `@dnd-kit/react` calls. Mouse and touch drags
+  can only be checked by hand, in a browser
 - **The suite renders at a desktop width.** jsdom has no layout, so `src/test/viewport.ts` answers
   `matchMedia` by hand: `(min-width: 768px)` matches and nothing else does, which is the arm every
   existing assertion was written against. A case that wants a phone calls `mockViewport("mobile")`

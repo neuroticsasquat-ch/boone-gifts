@@ -1,0 +1,575 @@
+import { useState, useRef, useMemo, type FormEvent } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
+import { DragDropProvider } from "@dnd-kit/react";
+import { isSortable, useSortable } from "@dnd-kit/react/sortable";
+import toast from "react-hot-toast";
+import { createGift, updateGift, deleteGift } from "../../api/gifts";
+import { arrangeList } from "../../api/lists";
+import { fetchUrlMeta } from "../../api/meta";
+import type { GiftListDetailOwner, GiftOwnerView, ListArrangement } from "../../types";
+import { moveGift } from "../../lib/arrangement";
+import { formatMoney, sumMoney } from "../../lib/money";
+import { failureMessage } from "../../lib/request-failure";
+import { useTimeout } from "../../hooks/useTimeout";
+import { useStrippedSearchParam } from "../../hooks/useSearchParamState";
+import { GiftInfo, MultipleGiftLine, MULTIPLE_GIFT_LINE } from "./GiftInfo";
+
+type QueryClient = ReturnType<typeof useQueryClient>;
+
+/** Said when the server refuses an arrangement because the list moved on under
+ * the page: a gift added, deleted or reordered elsewhere (ADR 0019). */
+export const STALE_ARRANGEMENT = "This list changed somewhere else. Your move was not saved.";
+
+/**
+ * The owner's gifts, always in the **arrangement** (`CONTEXT.md`): there is no
+ * sort on this page, because a drop position means nothing under a sort
+ * (ADR 0019). Every row carries a grip; a drop shows the new order at once and
+ * saves it in the background, snapping back if the save fails.
+ */
+export function OwnerGifts({
+  list,
+  listId,
+  queryClient,
+}: {
+  list: GiftListDetailOwner;
+  listId: number;
+  queryClient: QueryClient;
+}) {
+  // The owner's page has no sort, so an old link's `?sort=` is a dead
+  // parameter: stripped, with a replace, the way a bad value is healed (rule 8).
+  useStrippedSearchParam("sort");
+
+  const arrangeMutation = useArrangeMutation(listId, queryClient);
+
+  return (
+    <>
+      <AddGiftForm listId={listId} queryClient={queryClient} />
+
+      {list.gifts.length === 0 ? (
+        <p className="text-gray-500">No gifts yet. Add one above.</p>
+      ) : (
+        <>
+          <ListTotal gifts={list.gifts} />
+          <DragDropProvider
+            onDragEnd={(event) => {
+              const { source, canceled } = event.operation;
+              if (canceled || !isSortable(source)) return;
+              if (source.index === source.initialIndex) return;
+              arrangeMutation.mutate(moveGift(list, { giftId: Number(source.id), toIndex: source.index }));
+            }}
+          >
+            <ul className="divide-y divide-gray-200 rounded-lg bg-white shadow">
+              {list.gifts.map((gift, index) => (
+                <OwnerGiftRow
+                  key={gift.id}
+                  gift={gift}
+                  index={index}
+                  saving={arrangeMutation.isPending}
+                  listId={listId}
+                  queryClient={queryClient}
+                />
+              ))}
+            </ul>
+          </DragDropProvider>
+        </>
+      )}
+    </>
+  );
+}
+
+/**
+ * Saving a drop. `onMutate` puts the new order in the `["list", listId]` cache
+ * before the request leaves, so the page never waits on the server to show what
+ * the owner just did; `onError` puts the old order back. A 409 means the page
+ * itself is stale, so it is refetched too, and nothing is merged (ADR 0019).
+ */
+function useArrangeMutation(listId: number, queryClient: QueryClient) {
+  const key = ["list", listId];
+  return useMutation({
+    mutationFn: ({ body }: { list: GiftListDetailOwner; body: ListArrangement }) => arrangeList(listId, body),
+    onMutate: async ({ list }) => {
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<GiftListDetailOwner>(key);
+      queryClient.setQueryData(key, list);
+      return { previous };
+    },
+    onError: (err, _move, context) => {
+      if (context?.previous) queryClient.setQueryData(key, context.previous);
+      if (isAxiosError(err) && err.response?.status === 409) {
+        queryClient.invalidateQueries({ queryKey: key });
+        toast.error(STALE_ARRANGEMENT);
+        return;
+      }
+      const why = failureMessage(err);
+      toast.error(why ? `Your move was not saved. ${why}` : "Your move was not saved.");
+    },
+    onSuccess: (detail) => queryClient.setQueryData(key, detail),
+  });
+}
+
+/** The **list total** (`CONTEXT.md`): what the owner's asking prices add up to,
+ * on a line of its own above the rows. A gift with no price is left out and
+ * counted, so the figure never reads as more complete than it is; with nothing
+ * priced there is no figure at all. */
+function ListTotal({ gifts }: { gifts: GiftOwnerView[] }) {
+  const { total, missing } = useMemo(() => sumMoney(gifts.map((gift) => gift.price)), [gifts]);
+  const totalText = formatMoney(total);
+  if (!totalText) return null;
+  return (
+    <div className="text-right">
+      <p className="text-sm font-medium text-gray-900">Total: {totalText}</p>
+      {missing > 0 && (
+        <p className="text-xs text-gray-500">
+          {missing === 1
+            ? "1 gift without a price isn't included."
+            : `${missing} gifts without a price aren't included.`}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One of the owner's gifts, and its place in the arrangement.
+ *
+ * A drag starts from the grip and nowhere else, so swiping a long list on a
+ * phone scrolls it rather than picking a row up. The grip is a visible,
+ * focusable button (rule 12): Space picks the gift up, the arrow keys move it,
+ * Space drops it and Escape puts it back. `touch-none` on the grip alone stops
+ * the browser claiming a touch there as a scroll. A row being edited cannot be
+ * dragged.
+ *
+ * Nor can any row while a drop is still saving. A second drop would be built
+ * on the first one's unconfirmed order: if the first then failed, its rollback
+ * would wipe the second from the screen while the second's request still
+ * saved the first move. One save at a time keeps the snapshot honest.
+ */
+function OwnerGiftRow({
+  gift,
+  index,
+  saving,
+  listId,
+  queryClient,
+}: {
+  gift: GiftOwnerView;
+  index: number;
+  saving: boolean;
+  listId: number;
+  queryClient: QueryClient;
+}) {
+  const [editing, setEditing] = useState(false);
+  const { ref, handleRef, isDragSource } = useSortable({ id: gift.id, index, disabled: editing || saving });
+  const priceText = formatMoney(gift.price);
+
+  if (editing) {
+    return (
+      <li ref={ref} className="px-4 py-3">
+        <EditGiftForm gift={gift} listId={listId} queryClient={queryClient} onDone={() => setEditing(false)} />
+      </li>
+    );
+  }
+
+  return (
+    <li ref={ref} className={`flex items-start gap-2 bg-white py-3 pl-2 pr-4${isDragSource ? " shadow-lg" : ""}`}>
+      <button
+        ref={handleRef}
+        type="button"
+        aria-label={`Reorder ${gift.name}`}
+        className="flex h-10 w-8 md:h-8 md:w-6 shrink-0 cursor-grab touch-none items-center justify-center rounded text-gray-400 hover:bg-gray-100 hover:text-gray-600 active:cursor-grabbing"
+      >
+        <GripIcon />
+      </button>
+      <div className="flex min-w-0 flex-1 flex-col gap-2 md:flex-row md:items-center md:justify-between">
+        <div className="min-w-0 md:flex-1">
+          <GiftInfo name={gift.name} description={gift.description} url={gift.url} price={gift.price} />
+          {gift.is_multiple && <MultipleGiftLine />}
+        </div>
+        <div className="flex items-center justify-between md:justify-end gap-2 shrink-0 md:ml-4">
+          {priceText && <span className="text-sm text-gray-500 md:hidden">{priceText}</span>}
+          <div className="flex gap-2 ml-auto md:ml-0">
+            <button
+              onClick={() => setEditing(true)}
+              className="rounded bg-gray-200 px-3 py-1 text-sm font-medium text-gray-700 hover:bg-gray-300"
+            >
+              Edit
+            </button>
+            <DeleteGiftButton giftId={gift.id} listId={listId} queryClient={queryClient} />
+          </div>
+        </div>
+      </div>
+    </li>
+  );
+}
+
+/** Six dots, the conventional mark for "drag me". The grip's name is on the
+ * button, so the picture is hidden from assistive technology. */
+function GripIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 10 16" className="h-4 w-2.5" fill="currentColor">
+      <circle cx="2" cy="2" r="1.5" />
+      <circle cx="8" cy="2" r="1.5" />
+      <circle cx="2" cy="8" r="1.5" />
+      <circle cx="8" cy="8" r="1.5" />
+      <circle cx="2" cy="14" r="1.5" />
+      <circle cx="8" cy="14" r="1.5" />
+    </svg>
+  );
+}
+
+function AddGiftForm({
+  listId,
+  queryClient,
+}: {
+  listId: number;
+  queryClient: QueryClient;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [url, setUrl] = useState("");
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [price, setPrice] = useState("");
+  const [isMultiple, setIsMultiple] = useState(false);
+  const [isFetching, setIsFetching] = useState(false);
+  const urlDebounce = useTimeout();
+  const fetchIdRef = useRef(0);
+  const nameRef = useRef("");
+  const descriptionRef = useRef("");
+  const priceRef = useRef("");
+
+  const mutation = useMutation({
+    mutationFn: (data: { name: string; description?: string; url?: string; price?: string; is_multiple: boolean }) =>
+      createGift(listId, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["list", listId] });
+      queryClient.invalidateQueries({ queryKey: ["lists"] });
+      setUrl("");
+      setName("");
+      setDescription("");
+      setPrice("");
+      setIsMultiple(false);
+      nameRef.current = "";
+      descriptionRef.current = "";
+      priceRef.current = "";
+      setIsOpen(false);
+    },
+  });
+
+  function updateName(value: string) {
+    setName(value);
+    nameRef.current = value;
+  }
+
+  function updateDescription(value: string) {
+    setDescription(value);
+    descriptionRef.current = value;
+  }
+
+  function updatePrice(value: string) {
+    setPrice(value);
+    priceRef.current = value;
+  }
+
+  function handleUrlChange(value: string) {
+    setUrl(value);
+
+    urlDebounce.clear();
+
+    if (!value.startsWith("http://") && !value.startsWith("https://")) return;
+
+    const currentFetchId = ++fetchIdRef.current;
+
+    urlDebounce.start(async () => {
+      setIsFetching(true);
+      try {
+        const meta = await fetchUrlMeta(value);
+        if (fetchIdRef.current !== currentFetchId) return;
+        if (meta.title && !nameRef.current) updateName(meta.title);
+        if (meta.description && !descriptionRef.current) updateDescription(meta.description);
+        if (meta.price && !priceRef.current) updatePrice(meta.price);
+      } catch {
+        // Best-effort — ignore failures
+      } finally {
+        if (fetchIdRef.current === currentFetchId) setIsFetching(false);
+      }
+    }, 500);
+  }
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    mutation.mutate({
+      name,
+      description: description || undefined,
+      url: url || undefined,
+      price: price || undefined,
+      is_multiple: isMultiple,
+    });
+  }
+
+  function handleClear() {
+    setUrl("");
+    updateName("");
+    updateDescription("");
+    updatePrice("");
+    setIsMultiple(false);
+    urlDebounce.clear();
+    setIsFetching(false);
+  }
+
+  return (
+    <div className="space-y-3">
+      <button
+        type="button"
+        onClick={() => { if (isOpen) handleClear(); setIsOpen(!isOpen); }}
+        className={`flex items-center justify-between w-full rounded px-4 py-2 text-base font-bold text-white uppercase tracking-wide ${isOpen ? "bg-gray-500 hover:bg-gray-600" : "bg-blue-600 hover:bg-blue-700"}`}
+      >
+        Add a gift
+        <span className="ml-2">{isOpen ? "▲" : "▼"}</span>
+      </button>
+
+      {isOpen && (
+        <form onSubmit={handleSubmit} className="rounded-lg bg-white p-4 shadow space-y-3">
+          {mutation.isError && <p className="text-sm text-red-600">Failed to add gift.</p>}
+
+          {/* Row 1: URL + Price */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto]">
+            <label htmlFor="add-gift-url" className="block">
+              <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">URL</span>
+              <input
+                id="add-gift-url"
+                type="url"
+                placeholder="https://..."
+                value={url}
+                onChange={(e) => handleUrlChange(e.target.value)}
+                className="mt-1 block w-full rounded border border-gray-300 px-3 py-2 text-sm"
+              />
+            </label>
+            <label htmlFor="add-gift-price" className="block">
+              <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Price</span>
+              <input
+                id="add-gift-price"
+                type="text"
+                placeholder={isFetching ? "Loading…" : ""}
+                value={price}
+                onChange={(e) => updatePrice(e.target.value)}
+                className={`mt-1 block w-full rounded border border-gray-300 px-3 py-2 text-sm sm:w-28${isFetching ? " animate-pulse bg-gray-50" : ""}`}
+              />
+            </label>
+          </div>
+          {isFetching && <p className="text-xs text-blue-500 -mt-2">Fetching details…</p>}
+
+          {/* Row 2: Name (full width) */}
+          <label className="block">
+            <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Name *</span>
+            <input
+              type="text"
+              placeholder={isFetching ? "Loading…" : ""}
+              value={name}
+              onChange={(e) => updateName(e.target.value)}
+              className={`mt-1 block w-full rounded border border-gray-300 px-3 py-2 text-sm${isFetching ? " animate-pulse bg-gray-50" : ""}`}
+              required
+            />
+          </label>
+
+          {/* Row 3: Description textarea (full width) */}
+          <label className="block">
+            <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Description</span>
+            <textarea
+              placeholder={isFetching ? "Loading…" : ""}
+              value={description}
+              onChange={(e) => updateDescription(e.target.value)}
+              rows={2}
+              className={`mt-1 block w-full rounded border border-gray-300 px-3 py-2 text-sm${isFetching ? " animate-pulse bg-gray-50" : ""}`}
+            />
+          </label>
+
+          <MultipleGiftCheckbox checked={isMultiple} onChange={setIsMultiple} />
+
+          {/* Row 4: Buttons */}
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              disabled={mutation.isPending}
+              className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              {mutation.isPending ? "Adding…" : "Add"}
+            </button>
+            <button
+              type="button"
+              onClick={handleClear}
+              className="rounded bg-gray-200 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-300"
+            >
+              Clear
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
+/** An edit form's optional field as the update should carry it: blank is null. */
+function blankToNull(value: string): string | null {
+  return value.trim() === "" ? null : value;
+}
+
+function EditGiftForm({
+  gift,
+  listId,
+  queryClient,
+  onDone,
+}: {
+  gift: GiftOwnerView;
+  listId: number;
+  queryClient: QueryClient;
+  onDone: () => void;
+}) {
+  const [name, setName] = useState(gift.name);
+  const [description, setDescription] = useState(gift.description ?? "");
+  const [url, setUrl] = useState(gift.url ?? "");
+  const [price, setPrice] = useState(gift.price ?? "");
+  const [isMultiple, setIsMultiple] = useState(gift.is_multiple);
+
+  const mutation = useMutation({
+    mutationFn: (data: { name?: string; description?: string | null; url?: string | null; price?: string | null; is_multiple: boolean }) =>
+      updateGift(listId, gift.id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["list", listId] });
+      queryClient.invalidateQueries({ queryKey: ["lists"] });
+      onDone();
+    },
+  });
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    mutation.mutate({
+      name,
+      // An emptied field is sent as null: omitted, the server reads it as
+      // "leave it alone" and the old value survives the save. For the price
+      // that would also keep it in the list total (NEU-2665).
+      description: blankToNull(description),
+      url: blankToNull(url),
+      price: blankToNull(price),
+      // Always sent, so unticking is a write rather than an omission the
+      // server would read as "leave it alone".
+      is_multiple: isMultiple,
+    });
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="rounded-lg bg-white p-4 shadow space-y-3">
+      {mutation.isError && <p className="text-sm text-red-600">Failed to update gift.</p>}
+
+      {/* Row 1: URL + Price */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto]">
+        <label className="block">
+          <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">URL</span>
+          <input
+            type="url"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://..."
+            className="mt-1 block w-full rounded border border-gray-300 px-3 py-2 text-sm"
+          />
+        </label>
+        <label className="block">
+          <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Price</span>
+          <input
+            type="text"
+            value={price}
+            onChange={(e) => setPrice(e.target.value)}
+            className="mt-1 block w-full rounded border border-gray-300 px-3 py-2 text-sm sm:w-28"
+          />
+        </label>
+      </div>
+
+      {/* Row 2: Name (full width) */}
+      <label className="block">
+        <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Name *</span>
+        <input
+          type="text"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          className="mt-1 block w-full rounded border border-gray-300 px-3 py-2 text-sm"
+          required
+        />
+      </label>
+
+      {/* Row 3: Description textarea (full width) */}
+      <label className="block">
+        <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Description</span>
+        <textarea
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          rows={2}
+          className="mt-1 block w-full rounded border border-gray-300 px-3 py-2 text-sm"
+        />
+      </label>
+
+      <MultipleGiftCheckbox checked={isMultiple} onChange={setIsMultiple} />
+
+      {/* Row 4: Buttons */}
+      <div className="flex gap-2">
+        <button
+          type="submit"
+          disabled={mutation.isPending}
+          className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+        >
+          {mutation.isPending ? "Saving…" : "Save"}
+        </button>
+        <button
+          type="button"
+          onClick={onDone}
+          className="rounded bg-gray-200 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-300"
+        >
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** The owner's setting on the add and edit forms. It never asks about claims:
+ * the owner may change it either way at any time (ADR 0018). */
+function MultipleGiftCheckbox({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="flex items-center gap-2 text-sm text-gray-700">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="h-4 w-4 rounded border-gray-300 text-blue-600"
+      />
+      {MULTIPLE_GIFT_LINE}
+    </label>
+  );
+}
+
+function DeleteGiftButton({
+  giftId,
+  listId,
+  queryClient,
+}: {
+  giftId: number;
+  listId: number;
+  queryClient: QueryClient;
+}) {
+  const mutation = useMutation({
+    mutationFn: () => deleteGift(listId, giftId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["list", listId] });
+      queryClient.invalidateQueries({ queryKey: ["lists"] });
+    },
+    onError: () => toast.error("Failed to delete gift."),
+  });
+
+  return (
+    <button
+      onClick={() => mutation.mutate()}
+      disabled={mutation.isPending}
+      className="rounded bg-red-600 px-3 py-1 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+    >
+      {mutation.isPending ? "…" : "Delete"}
+    </button>
+  );
+}
