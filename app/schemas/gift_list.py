@@ -327,3 +327,23 @@ class GiftListDetailViewer(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class ArrangementSection(BaseModel):
+    """One section of an arrangement write: the section, and its gifts in order."""
+
+    id: int
+    gift_ids: list[int]
+
+
+class ListArrangement(BaseModel):
+    """`PUT /lists/{id}/arrangement` — the whole arrangement, never a move (ADR 0019).
+
+    It must name exactly the gifts and sections the list holds now, each once;
+    the service refuses anything else with a 409 rather than merging. Until
+    lists have sections (NEU-2672), `sections` must be empty and `unsectioned`
+    names every gift.
+    """
+
+    unsectioned: list[int]
+    sections: list[ArrangementSection]
