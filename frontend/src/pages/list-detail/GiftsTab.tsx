@@ -4,6 +4,8 @@ import * as Sentry from "@sentry/react";
 import { isAxiosError } from "axios";
 import { claimGift, unclaimGift, purchaseGift, unpurchaseGift } from "../../api/gifts";
 import type { ClaimOccasion, GiftListDetailOwner, GiftListDetailViewer, Gift } from "../../types";
+import { groupBySection } from "../../lib/arrangement";
+import { sectionHeadingId } from "../../lib/sections";
 import { formatMoney } from "../../lib/money";
 import { allShoppingKey } from "../../lib/shopping";
 import { useEnumSearchParam } from "../../hooks/useSearchParamState";
@@ -11,6 +13,7 @@ import { ConfirmDialog, type ConfirmAction } from "../../components/ConfirmDialo
 import toast from "react-hot-toast";
 import { GiftInfo, MultipleGiftLine } from "./GiftInfo";
 import { OwnerGifts } from "./OwnerGifts";
+import { ViewerSectionHeading } from "./SectionHeading";
 
 /** A viewer's gift sort. `list` is the **arrangement** (`CONTEXT.md`), the
  *  owner's order, shown as "List order"; a price sort is the viewer's own
@@ -18,6 +21,20 @@ import { OwnerGifts } from "./OwnerGifts";
  *  (ADR 0019). An old `?sort=added` is healed to `list` like any unknown value. */
 const GIFT_SORTS = ["list", "price_asc", "price_desc"] as const;
 type GiftSort = (typeof GIFT_SORTS)[number];
+
+/** `gifts` in the viewer's sort. A price sort is applied within one group — a
+ * section, or the unsectioned gifts — never across the list: the sections are
+ * the owner's statement of how the list reads (ADR 0019). A gift with no price
+ * sorts last. `list` keeps the arrangement the gifts arrived in. */
+function sortGifts(gifts: Gift[], sort: GiftSort): Gift[] {
+  if (sort === "list") return gifts;
+  const direction = sort === "price_asc" ? 1 : -1;
+  return [...gifts].sort((a, b) => {
+    if (a.price === null) return 1;
+    if (b.price === null) return -1;
+    return direction * (Number(a.price) - Number(b.price));
+  });
+}
 
 /** The viewer branch's filter. No owner equivalent — an owner sees no claims. */
 const GIFT_FILTERS = ["all", "available", "mine"] as const;
@@ -76,26 +93,37 @@ function ViewerGifts({
     fallback: "list",
   });
 
-  const filteredGifts = useMemo(() => {
+  // Filtered first, then grouped, then sorted within each group. A heading is
+  // shown only while a gift sits under it, which covers a section the owner
+  // left empty and one this viewer's filter has emptied (spec §5.4).
+  const groups = useMemo(() => {
     let gifts = list.gifts;
     if (giftFilter === "available") gifts = gifts.filter(isOpenToMe);
     if (giftFilter === "mine") gifts = gifts.filter((g) => g.claimed_by_me);
+    const grouped = groupBySection(gifts, list.sections);
+    return [
+      { section: null, gifts: sortGifts(grouped.unsectioned, giftSort) },
+      ...grouped.sections.map(({ section, gifts }) => ({ section, gifts: sortGifts(gifts, giftSort) })),
+    ].filter((group) => group.gifts.length > 0);
+  }, [list.gifts, list.sections, giftFilter, giftSort]);
 
-    if (giftSort === "price_asc") {
-      gifts = [...gifts].sort((a, b) => {
-        if (a.price === null) return 1;
-        if (b.price === null) return -1;
-        return Number(a.price) - Number(b.price);
-      });
-    } else if (giftSort === "price_desc") {
-      gifts = [...gifts].sort((a, b) => {
-        if (a.price === null) return 1;
-        if (b.price === null) return -1;
-        return Number(b.price) - Number(a.price);
-      });
-    }
-    return gifts;
-  }, [list.gifts, giftFilter, giftSort]);
+  function renderRows(gifts: Gift[]) {
+    return (
+      <ul className="divide-y divide-gray-200 rounded-lg bg-white shadow">
+        {gifts.map((gift) => (
+          <ViewerGiftRow
+            key={gift.id}
+            gift={gift}
+            listId={listId}
+            queryClient={queryClient}
+            isArchived={list.is_archived}
+            candidates={list.claim_candidates}
+            options={list.claim_options}
+          />
+        ))}
+      </ul>
+    );
+  }
 
   return (
     <>
@@ -129,19 +157,16 @@ function ViewerGifts({
               <option value="price_desc">Price: high → low</option>
             </select>
           </div>
-          <ul className="divide-y divide-gray-200 rounded-lg bg-white shadow">
-            {filteredGifts.map((gift) => (
-              <ViewerGiftRow
-                key={gift.id}
-                gift={gift}
-                listId={listId}
-                queryClient={queryClient}
-                isArchived={list.is_archived}
-                candidates={list.claim_candidates}
-                options={list.claim_options}
-              />
-            ))}
-          </ul>
+          {groups.map(({ section, gifts }) =>
+            section === null ? (
+              <div key="unsectioned">{renderRows(gifts)}</div>
+            ) : (
+              <section key={section.id} aria-labelledby={sectionHeadingId(section.id)} className="space-y-2">
+                <ViewerSectionHeading section={section} />
+                {renderRows(gifts)}
+              </section>
+            ),
+          )}
         </>
       )}
     </>

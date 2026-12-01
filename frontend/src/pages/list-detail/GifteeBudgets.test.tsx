@@ -30,6 +30,7 @@ function viewerList(claimOptions: ClaimOccasion[] = []): GiftListDetailViewer {
     account_person_id: null,
     account_person_name: null,
     is_archived: false,
+    sections: [],
     gifts: [],
     claim_candidates: claimOptions.filter((o) => !o.is_archived),
     claim_options: claimOptions,

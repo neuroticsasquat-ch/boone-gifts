@@ -137,12 +137,12 @@ function expectNoGlyphControls() {
 
 const ownerList = {
   id: 1, name: "My Wishlist", description: null, owner_id: 1, owner_name: "Owner",
-  is_archived: false, gifts: [], created_at: "2026-01-01", updated_at: "2026-01-01",
+  is_archived: false, sections: [], gifts: [], created_at: "2026-01-01", updated_at: "2026-01-01",
 };
 
 const viewerList = {
   id: 1, name: "My Wishlist", description: null, owner_id: 1, owner_name: "Owner",
-  is_archived: false, claim_candidates: [], claim_options: [], gifts: [],
+  is_archived: false, sections: [], claim_candidates: [], claim_options: [], gifts: [],
   created_at: "2026-01-01", updated_at: "2026-01-01",
 };
 

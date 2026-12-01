@@ -36,6 +36,7 @@ const ownerListDetail = {
   owner_id: 1,
   owner_name: "Owner",
   is_archived: false,
+  sections: [],
   gifts: [],
   created_at: "2026-01-01",
   updated_at: "2026-01-01",
@@ -50,6 +51,7 @@ const viewerListDetail = {
   owner_id: 1,
   owner_name: "Owner",
   is_archived: false,
+  sections: [],
   gifts: [],
   claim_candidates: [],
   claim_options: [],
@@ -2726,5 +2728,333 @@ describe("ListDetail — editing a gift clears what the owner empties", () => {
       description: "Stovetop, not electric",
       url: "https://example.com/kettle",
     });
+  });
+});
+
+describe("ListDetail — sections (NEU-2673)", () => {
+  const books = { id: 3, name: "Books" };
+  const garden = { id: 8, name: "Garden" };
+  const kitchen = { id: 5, name: "Kitchen" };
+
+  const ownerGift = (id: number, name: string, section_id: number | null = null) => ({
+    id, name, description: null, url: null, price: null, is_multiple: false, section_id,
+    created_at: "2026-01-01", updated_at: "2026-01-01",
+  });
+  const viewerGift = (
+    id: number,
+    name: string,
+    section_id: number | null,
+    overrides: Record<string, unknown> = {},
+  ) => ({
+    ...ownerGift(id, name, section_id),
+    claim_count: 0, claimed_by_me: false, claimed_at: null, purchased_at: null, amount_paid: null,
+    ...overrides,
+  });
+
+  beforeEach(() => toast.remove());
+
+  /** Serves `read()` for every GET of the list, so a test can change what the
+   *  server holds between reads. */
+  function serveList(read: () => Record<string, unknown>) {
+    server.use(
+      http.get(`${API}/lists/1`, () => HttpResponse.json(read())),
+      http.get(`${API}/connections`, () => HttpResponse.json([])),
+      http.get(`${API}/lists/1/shares`, () => HttpResponse.json([])),
+      http.get(`${API}/lists/1/families`, () => HttpResponse.json([])),
+      http.get(`${API}/folders`, () => HttpResponse.json([])),
+      http.get(`${API}/folders/for-list/1`, () => HttpResponse.json([])),
+    );
+  }
+
+  const headings = () => screen.queryAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+
+  it("adds a section from the list page, last, with Rename and Delete in view", async () => {
+    let held = { ...ownerListDetail, sections: [kitchen] };
+    const posted: unknown[] = [];
+    serveList(() => held);
+    server.use(
+      http.post(`${API}/lists/1/sections`, async ({ request }) => {
+        posted.push(await request.json());
+        held = { ...held, sections: [kitchen, books] };
+        return HttpResponse.json(books, { status: 201 });
+      }),
+    );
+    renderListDetail(ownerToken);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Add section" }));
+    await user.type(screen.getByLabelText("Section name"), "  Books ");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(headings()).toEqual(["Kitchen", "Books"]));
+    expect(posted).toEqual([{ name: "Books" }]);
+    expect(screen.getByRole("button", { name: "Rename section Books" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Delete section Books" })).toBeVisible();
+  });
+
+  it("shows the server's sentence when the name is taken, and creates nothing", async () => {
+    serveList(() => ({ ...ownerListDetail, sections: [books] }));
+    let posts = 0;
+    server.use(
+      http.post(`${API}/lists/1/sections`, () => {
+        posts += 1;
+        return HttpResponse.json({ detail: "This list already has a section called Books." }, { status: 409 });
+      }),
+    );
+    renderListDetail(ownerToken);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Add section" }));
+    await user.type(screen.getByLabelText("Section name"), "books");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("This list already has a section called Books.")).toBeInTheDocument();
+    expect(posts).toBe(1);
+    expect(headings()).toEqual(["Books"]);
+  });
+
+  it("renames a section in place", async () => {
+    let held = { ...ownerListDetail, sections: [books] };
+    const bodies: unknown[] = [];
+    serveList(() => held);
+    server.use(
+      http.put(`${API}/lists/1/sections/3`, async ({ request }) => {
+        bodies.push(await request.json());
+        held = { ...held, sections: [{ id: 3, name: "Reading" }] };
+        return HttpResponse.json({ id: 3, name: "Reading" });
+      }),
+    );
+    renderListDetail(ownerToken);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Rename section Books" }));
+    const field = screen.getByLabelText("Section name");
+    expect(field).toHaveValue("Books");
+    await user.clear(field);
+    await user.type(field, "Reading");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(headings()).toEqual(["Reading"]));
+    expect(bodies).toEqual([{ name: "Reading" }]);
+  });
+
+  it("deletes a section holding gifts in one request, asking nothing, and says where they went", async () => {
+    let held = {
+      ...ownerListDetail,
+      sections: [books],
+      gifts: [ownerGift(20, "Doormat"), ownerGift(30, "Novel", 3)],
+    };
+    let deletes = 0;
+    serveList(() => held);
+    server.use(
+      http.delete(`${API}/lists/1/sections/3`, () => {
+        deletes += 1;
+        held = {
+          ...held,
+          sections: [],
+          gifts: [ownerGift(20, "Doormat"), ownerGift(30, "Novel")],
+        };
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    renderListDetail(ownerToken);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Delete section Books" }));
+
+    expect(await screen.findByText("Books deleted. Its gifts are no longer in a section.")).toBeInTheDocument();
+    expect(deletes).toBe(1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(headings()).toEqual([]));
+    expect(screen.getByText("Novel")).toBeInTheDocument();
+  });
+
+  it("shows an empty section to the owner, heading and all", async () => {
+    serveList(() => ({ ...ownerListDetail, sections: [books, garden], gifts: [ownerGift(30, "Novel", 3)] }));
+    renderListDetail(ownerToken);
+
+    await waitFor(() => expect(headings()).toEqual(["Books", "Garden"]));
+    expect(within(screen.getByRole("region", { name: "Garden" })).getByText("No gifts in this section yet."))
+      .toBeInTheDocument();
+  });
+
+  it("groups the owner's gifts under their headings, each with its own grip", async () => {
+    serveList(() => ({
+      ...ownerListDetail,
+      sections: [books],
+      gifts: [ownerGift(20, "Doormat"), ownerGift(30, "Novel", 3), ownerGift(31, "Atlas", 3)],
+    }));
+    renderListDetail(ownerToken);
+
+    const region = await screen.findByRole("region", { name: "Books" });
+    expect(within(region).getAllByRole("button", { name: /^Reorder / }).map((b) => b.getAttribute("aria-label")))
+      .toEqual(["Reorder Novel", "Reorder Atlas"]);
+    expect(within(region).queryByRole("button", { name: "Reorder Doormat" })).not.toBeInTheDocument();
+  });
+
+  describe("dragging within a section", () => {
+    beforeEach(() => installDragLayout());
+    afterEach(() => vi.restoreAllMocks());
+
+    it("reorders a gift inside its section from the keyboard and saves the whole arrangement", async () => {
+      serveList(() => ({
+        ...ownerListDetail,
+        sections: [books, garden],
+        gifts: [ownerGift(20, "Doormat"), ownerGift(30, "Novel", 3), ownerGift(31, "Atlas", 3)],
+      }));
+      const bodies: unknown[] = [];
+      server.use(
+        http.put(`${API}/lists/1/arrangement`, async ({ request }) => {
+          bodies.push(await request.json());
+          return HttpResponse.json({
+            ...ownerListDetail,
+            sections: [books, garden],
+            gifts: [ownerGift(20, "Doormat"), ownerGift(31, "Atlas", 3), ownerGift(30, "Novel", 3)],
+          });
+        }),
+      );
+      renderListDetail(ownerToken);
+      const user = userEvent.setup();
+
+      const grip = await screen.findByRole("button", { name: "Reorder Novel" });
+      grip.focus();
+      await user.keyboard(" ");
+      await user.keyboard("{ArrowDown}");
+      await user.keyboard(" ");
+
+      await waitFor(() =>
+        expect(bodies).toEqual([
+          {
+            unsectioned: [20],
+            sections: [
+              { id: 3, gift_ids: [31, 30] },
+              { id: 8, gift_ids: [] },
+            ],
+          },
+        ]),
+      );
+      const region = screen.getByRole("region", { name: "Books" });
+      expect(within(region).getAllByRole("button", { name: /^Reorder / }).map((b) => b.getAttribute("aria-label")))
+        .toEqual(["Reorder Atlas", "Reorder Novel"]);
+    });
+  });
+
+  it("creates a new section from the add form, then the gift in it", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    serveList(() => ({ ...ownerListDetail, sections: [books] }));
+    server.use(
+      http.post(`${API}/lists/1/sections`, async ({ request }) => {
+        calls.push({ url: "sections", body: await request.json() });
+        return HttpResponse.json(garden, { status: 201 });
+      }),
+      http.post(`${API}/lists/1/gifts`, async ({ request }) => {
+        calls.push({ url: "gifts", body: await request.json() });
+        return HttpResponse.json(ownerGift(40, "Trowel", 8), { status: 201 });
+      }),
+    );
+    renderListDetail(ownerToken);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: /Add a gift/ }));
+    await user.type(screen.getByRole("textbox", { name: "Name *" }), "Trowel");
+    const picker = screen.getByRole("combobox", { name: "Section" });
+    expect(within(picker).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "No section",
+      "Books",
+      "New section…",
+    ]);
+    await user.selectOptions(picker, "New section…");
+    await user.type(screen.getByRole("textbox", { name: "New section name *" }), "Garden");
+    await user.click(screen.getByRole("button", { name: "Add" }));
+
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0]).toEqual({ url: "sections", body: { name: "Garden" } });
+    expect(calls[1].url).toBe("gifts");
+    expect(calls[1].body).toMatchObject({ name: "Trowel", section_id: 8 });
+  });
+
+  it("resets the add form's section to No section after a gift is added", async () => {
+    serveList(() => ({ ...ownerListDetail, sections: [books] }));
+    server.use(
+      http.post(`${API}/lists/1/gifts`, () => HttpResponse.json(ownerGift(40, "Novel", 3), { status: 201 })),
+    );
+    renderListDetail(ownerToken);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: /Add a gift/ }));
+    await user.type(screen.getByRole("textbox", { name: "Name *" }), "Novel");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Section" }), "Books");
+    await user.click(screen.getByRole("button", { name: "Add" }));
+
+    await user.click(await screen.findByRole("button", { name: /Add a gift/ }));
+    expect(screen.getByRole("combobox", { name: "Section" })).toHaveDisplayValue("No section");
+  });
+
+  it("sends section_id: null when a gift's section is changed to No section", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    serveList(() => ({ ...ownerListDetail, sections: [books], gifts: [ownerGift(30, "Novel", 3)] }));
+    server.use(
+      http.put(`${API}/lists/1/gifts/30`, async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json(ownerGift(30, "Novel"));
+      }),
+    );
+    renderListDetail(ownerToken);
+    const user = userEvent.setup();
+
+    const region = await screen.findByRole("region", { name: "Books" });
+    await user.click(within(region).getByRole("button", { name: "Edit" }));
+    const picker = screen.getByRole("combobox", { name: "Section" });
+    expect(picker).toHaveDisplayValue("Books");
+    await user.selectOptions(picker, "No section");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toHaveProperty("section_id", null);
+  });
+
+  // --- the viewer ---
+
+  const viewerSectioned = {
+    ...viewerListDetail,
+    sections: [books, garden, kitchen],
+    gifts: [
+      viewerGift(20, "Doormat", null, { price: "15.00" }),
+      viewerGift(30, "Novel", 3, { price: "20.00", claim_count: 1, claimed_by_me: true, claimed_at: "2026-01-02" }),
+      viewerGift(31, "Atlas", 3, { price: "8.00" }),
+      viewerGift(40, "Kettle", 5, { price: "30.00" }),
+      viewerGift(41, "Whisk", 5, { price: "4.00" }),
+    ],
+  };
+
+  const viewerRows = () =>
+    screen.getAllByRole("listitem").map((row) => within(row).getByText(/^(Doormat|Novel|Atlas|Kettle|Whisk)$/).textContent);
+
+  it("shows a viewer the gifts under plain headings, in the arrangement, without an empty one", async () => {
+    serveList(() => viewerSectioned);
+    renderListDetail(viewerToken);
+
+    await screen.findByText("Doormat");
+    expect(headings()).toEqual(["Books", "Kitchen"]);
+    expect(viewerRows()).toEqual(["Doormat", "Novel", "Atlas", "Kettle", "Whisk"]);
+    expect(screen.queryByRole("button", { name: /Rename|Delete section/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Reorder / })).not.toBeInTheDocument();
+  });
+
+  it("drops a heading the viewer's filter has emptied", async () => {
+    serveList(() => viewerSectioned);
+    renderListDetail(viewerToken, { entries: ["/lists/1?filter=mine"] });
+
+    await screen.findByText("Novel");
+    expect(headings()).toEqual(["Books"]);
+    expect(viewerRows()).toEqual(["Novel"]);
+  });
+
+  it("sorts by price inside each section and keeps the sections where the owner put them", async () => {
+    serveList(() => viewerSectioned);
+    renderListDetail(viewerToken, { entries: ["/lists/1?sort=price_asc"] });
+
+    await screen.findByText("Doormat");
+    expect(headings()).toEqual(["Books", "Kitchen"]);
+    expect(viewerRows()).toEqual(["Doormat", "Atlas", "Novel", "Whisk", "Kettle"]);
   });
 });

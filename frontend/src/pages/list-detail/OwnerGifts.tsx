@@ -1,19 +1,29 @@
-import { useState, useRef, useMemo, type FormEvent } from "react";
+import { useState, useRef, useMemo, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { DragDropProvider } from "@dnd-kit/react";
 import { isSortable, useSortable } from "@dnd-kit/react/sortable";
 import toast from "react-hot-toast";
 import { createGift, updateGift, deleteGift } from "../../api/gifts";
-import { arrangeList } from "../../api/lists";
+import { arrangeList, createSection } from "../../api/lists";
 import { fetchUrlMeta } from "../../api/meta";
-import type { GiftListDetailOwner, GiftOwnerView, ListArrangement } from "../../types";
-import { moveGift } from "../../lib/arrangement";
+import type { GiftListDetailOwner, GiftOwnerView, ListArrangement, ListSection } from "../../types";
+import { groupBySection, moveGift } from "../../lib/arrangement";
 import { formatMoney, sumMoney } from "../../lib/money";
 import { failureMessage } from "../../lib/request-failure";
 import { useTimeout } from "../../hooks/useTimeout";
 import { useStrippedSearchParam } from "../../hooks/useSearchParamState";
 import { GiftInfo, MultipleGiftLine, MULTIPLE_GIFT_LINE } from "./GiftInfo";
+import { OwnerSectionHeading } from "./SectionHeading";
+import {
+  NO_SECTION,
+  isUnnamedNewSection,
+  sectionChoiceOf,
+  sectionHeadingId,
+  sectionWriteError,
+  type SectionChoice,
+} from "../../lib/sections";
+import { SectionNameForm, SectionPicker } from "./SectionForm";
 
 type QueryClient = ReturnType<typeof useQueryClient>;
 
@@ -24,8 +34,13 @@ export const STALE_ARRANGEMENT = "This list changed somewhere else. Your move wa
 /**
  * The owner's gifts, always in the **arrangement** (`CONTEXT.md`): there is no
  * sort on this page, because a drop position means nothing under a sort
- * (ADR 0019). Every row carries a grip; a drop shows the new order at once and
- * saves it in the background, snapping back if the save fails.
+ * (ADR 0019). The unsectioned gifts come first under no heading, then each
+ * section under its heading, empty ones included. Every row carries a grip; a
+ * drop shows the new order at once and saves it in the background, snapping
+ * back if the save fails.
+ *
+ * Each group is its own drag area, so a gift is reordered within its group.
+ * Moving it to another section is the gift form's job until NEU-2674.
  */
 export function OwnerGifts({
   list,
@@ -40,42 +55,133 @@ export function OwnerGifts({
   // parameter: stripped, with a replace, the way a bad value is healed (rule 8).
   useStrippedSearchParam("sort");
 
+  const [addingSection, setAddingSection] = useState(false);
   const arrangeMutation = useArrangeMutation(listId, queryClient);
+  const grouped = useMemo(() => groupBySection(list.gifts, list.sections), [list.gifts, list.sections]);
+
+  function renderGroup(gifts: GiftOwnerView[]) {
+    return (
+      <DragDropProvider
+        onDragEnd={(event) => {
+          const { source, canceled } = event.operation;
+          if (canceled || !isSortable(source)) return;
+          if (source.index === source.initialIndex) return;
+          arrangeMutation.mutate(moveGift(list, { giftId: Number(source.id), toIndex: source.index }));
+        }}
+      >
+        <ul className="divide-y divide-gray-200 rounded-lg bg-white shadow">
+          {gifts.map((gift, index) => (
+            <OwnerGiftRow
+              key={gift.id}
+              gift={gift}
+              index={index}
+              saving={arrangeMutation.isPending}
+              sections={list.sections}
+              listId={listId}
+              queryClient={queryClient}
+            />
+          ))}
+        </ul>
+      </DragDropProvider>
+    );
+  }
 
   return (
     <>
-      <AddGiftForm listId={listId} queryClient={queryClient} />
+      <AddGiftForm
+        listId={listId}
+        sections={list.sections}
+        queryClient={queryClient}
+        aside={
+          <button
+            type="button"
+            onClick={() => setAddingSection(true)}
+            disabled={addingSection}
+            className="shrink-0 rounded bg-gray-200 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-300 disabled:opacity-50"
+          >
+            Add section
+          </button>
+        }
+      />
+      {addingSection && (
+        <AddSectionForm listId={listId} queryClient={queryClient} onDone={() => setAddingSection(false)} />
+      )}
 
-      {list.gifts.length === 0 ? (
+      {list.gifts.length === 0 && list.sections.length === 0 ? (
         <p className="text-gray-500">No gifts yet. Add one above.</p>
       ) : (
         <>
           <ListTotal gifts={list.gifts} />
-          <DragDropProvider
-            onDragEnd={(event) => {
-              const { source, canceled } = event.operation;
-              if (canceled || !isSortable(source)) return;
-              if (source.index === source.initialIndex) return;
-              arrangeMutation.mutate(moveGift(list, { giftId: Number(source.id), toIndex: source.index }));
-            }}
-          >
-            <ul className="divide-y divide-gray-200 rounded-lg bg-white shadow">
-              {list.gifts.map((gift, index) => (
-                <OwnerGiftRow
-                  key={gift.id}
-                  gift={gift}
-                  index={index}
-                  saving={arrangeMutation.isPending}
-                  listId={listId}
-                  queryClient={queryClient}
-                />
-              ))}
-            </ul>
-          </DragDropProvider>
+          {grouped.unsectioned.length > 0 && renderGroup(grouped.unsectioned)}
+          {grouped.sections.map(({ section, gifts }) => (
+            <section key={section.id} aria-labelledby={sectionHeadingId(section.id)} className="space-y-2">
+              <OwnerSectionHeading
+                section={section}
+                giftCount={gifts.length}
+                listId={listId}
+                queryClient={queryClient}
+              />
+              {gifts.length > 0 ? (
+                renderGroup(gifts)
+              ) : (
+                <p className="rounded-lg border border-dashed border-gray-300 px-4 py-3 text-sm text-gray-500">
+                  No gifts in this section yet.
+                </p>
+              )}
+            </section>
+          ))}
         </>
       )}
     </>
   );
+}
+
+/** **Add section**: asks for a name and creates the section last. A name the
+ * list already holds, in any case, is refused with the server's sentence. */
+function AddSectionForm({
+  listId,
+  queryClient,
+  onDone,
+}: {
+  listId: number;
+  queryClient: QueryClient;
+  onDone: () => void;
+}) {
+  const mutation = useMutation({
+    mutationFn: (name: string) => createSection(listId, name),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["list", listId] });
+      onDone();
+    },
+  });
+
+  return (
+    <div className="rounded-lg bg-white p-4 shadow">
+      <SectionNameForm
+        submitLabel="Save"
+        pendingLabel="Saving…"
+        pending={mutation.isPending}
+        error={mutation.isError ? sectionWriteError(mutation.error, "Failed to add section.") : null}
+        onSubmit={(name) => mutation.mutate(name)}
+        onCancel={onDone}
+      />
+    </div>
+  );
+}
+
+/** The section a gift form's choice names, creating it first when it is new.
+ * The new section's id is handed to `onCreated` straight away, so a gift write
+ * that then fails is retried against that section rather than creating it twice. */
+async function resolveSection(
+  listId: number,
+  choice: SectionChoice,
+  onCreated: (choice: SectionChoice) => void,
+): Promise<number | null> {
+  if (choice.kind === "none") return null;
+  if (choice.kind === "existing") return choice.id;
+  const created = await createSection(listId, choice.newName.trim());
+  onCreated(sectionChoiceOf(created.id));
+  return created.id;
 }
 
 /**
@@ -149,12 +255,14 @@ function OwnerGiftRow({
   gift,
   index,
   saving,
+  sections,
   listId,
   queryClient,
 }: {
   gift: GiftOwnerView;
   index: number;
   saving: boolean;
+  sections: ListSection[];
   listId: number;
   queryClient: QueryClient;
 }) {
@@ -165,7 +273,13 @@ function OwnerGiftRow({
   if (editing) {
     return (
       <li ref={ref} className="px-4 py-3">
-        <EditGiftForm gift={gift} listId={listId} queryClient={queryClient} onDone={() => setEditing(false)} />
+        <EditGiftForm
+          gift={gift}
+          sections={sections}
+          listId={listId}
+          queryClient={queryClient}
+          onDone={() => setEditing(false)}
+        />
       </li>
     );
   }
@@ -219,12 +333,18 @@ function GripIcon() {
 
 function AddGiftForm({
   listId,
+  sections,
   queryClient,
+  aside,
 }: {
   listId: number;
+  sections: ListSection[];
   queryClient: QueryClient;
+  /** Shown beside the *Add a gift* toggle: the page's **Add section** control. */
+  aside: ReactNode;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [section, setSection] = useState<SectionChoice>(NO_SECTION);
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -238,16 +358,31 @@ function AddGiftForm({
   const priceRef = useRef("");
 
   const mutation = useMutation({
-    mutationFn: (data: { name: string; description?: string; url?: string; price?: string; is_multiple: boolean }) =>
-      createGift(listId, data),
+    mutationFn: async ({
+      choice,
+      ...data
+    }: {
+      choice: SectionChoice;
+      name: string;
+      description?: string;
+      url?: string;
+      price?: string;
+      is_multiple: boolean;
+    }) => {
+      const sectionId = await resolveSection(listId, choice, setSection);
+      return createGift(listId, sectionId === null ? data : { ...data, section_id: sectionId });
+    },
+    // Settled, not succeeded: a new section may have been made before the
+    // gift write failed, and the page should show it.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["list", listId] }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["list", listId] });
       queryClient.invalidateQueries({ queryKey: ["lists"] });
       setUrl("");
       setName("");
       setDescription("");
       setPrice("");
       setIsMultiple(false);
+      setSection(NO_SECTION);
       nameRef.current = "";
       descriptionRef.current = "";
       priceRef.current = "";
@@ -297,7 +432,9 @@ function AddGiftForm({
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (isUnnamedNewSection(section)) return;
     mutation.mutate({
+      choice: section,
       name,
       description: description || undefined,
       url: url || undefined,
@@ -312,24 +449,30 @@ function AddGiftForm({
     updateDescription("");
     updatePrice("");
     setIsMultiple(false);
+    setSection(NO_SECTION);
     urlDebounce.clear();
     setIsFetching(false);
   }
 
   return (
     <div className="space-y-3">
-      <button
-        type="button"
-        onClick={() => { if (isOpen) handleClear(); setIsOpen(!isOpen); }}
-        className={`flex items-center justify-between w-full rounded px-4 py-2 text-base font-bold text-white uppercase tracking-wide ${isOpen ? "bg-gray-500 hover:bg-gray-600" : "bg-blue-600 hover:bg-blue-700"}`}
-      >
-        Add a gift
-        <span className="ml-2">{isOpen ? "▲" : "▼"}</span>
-      </button>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={() => { if (isOpen) handleClear(); setIsOpen(!isOpen); }}
+          className={`flex flex-1 items-center justify-between rounded px-4 py-2 text-base font-bold text-white uppercase tracking-wide ${isOpen ? "bg-gray-500 hover:bg-gray-600" : "bg-blue-600 hover:bg-blue-700"}`}
+        >
+          Add a gift
+          <span className="ml-2">{isOpen ? "▲" : "▼"}</span>
+        </button>
+        {aside}
+      </div>
 
       {isOpen && (
         <form onSubmit={handleSubmit} className="rounded-lg bg-white p-4 shadow space-y-3">
-          {mutation.isError && <p className="text-sm text-red-600">Failed to add gift.</p>}
+          {mutation.isError && (
+            <p className="text-sm text-red-600">{sectionWriteError(mutation.error, "Failed to add gift.")}</p>
+          )}
 
           {/* Row 1: URL + Price */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto]">
@@ -383,6 +526,8 @@ function AddGiftForm({
             />
           </label>
 
+          <SectionPicker sections={sections} value={section} onChange={setSection} />
+
           <MultipleGiftCheckbox checked={isMultiple} onChange={setIsMultiple} />
 
           {/* Row 4: Buttons */}
@@ -415,11 +560,13 @@ function blankToNull(value: string): string | null {
 
 function EditGiftForm({
   gift,
+  sections,
   listId,
   queryClient,
   onDone,
 }: {
   gift: GiftOwnerView;
+  sections: ListSection[];
   listId: number;
   queryClient: QueryClient;
   onDone: () => void;
@@ -429,12 +576,28 @@ function EditGiftForm({
   const [url, setUrl] = useState(gift.url ?? "");
   const [price, setPrice] = useState(gift.price ?? "");
   const [isMultiple, setIsMultiple] = useState(gift.is_multiple);
+  const [section, setSection] = useState<SectionChoice>(sectionChoiceOf(gift.section_id));
 
   const mutation = useMutation({
-    mutationFn: (data: { name?: string; description?: string | null; url?: string | null; price?: string | null; is_multiple: boolean }) =>
-      updateGift(listId, gift.id, data),
+    mutationFn: async ({
+      choice,
+      ...data
+    }: {
+      choice: SectionChoice;
+      name?: string;
+      description?: string | null;
+      url?: string | null;
+      price?: string | null;
+      is_multiple: boolean;
+    }) => {
+      // Always sent, so "No section" is an explicit null rather than an
+      // omission the server reads as "leave it where it is". An unchanged
+      // section leaves the gift in its place.
+      const sectionId = await resolveSection(listId, choice, setSection);
+      return updateGift(listId, gift.id, { ...data, section_id: sectionId });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["list", listId] }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["list", listId] });
       queryClient.invalidateQueries({ queryKey: ["lists"] });
       onDone();
     },
@@ -442,7 +605,9 @@ function EditGiftForm({
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (isUnnamedNewSection(section)) return;
     mutation.mutate({
+      choice: section,
       name,
       // An emptied field is sent as null: omitted, the server reads it as
       // "leave it alone" and the old value survives the save. For the price
@@ -458,7 +623,9 @@ function EditGiftForm({
 
   return (
     <form onSubmit={handleSubmit} className="rounded-lg bg-white p-4 shadow space-y-3">
-      {mutation.isError && <p className="text-sm text-red-600">Failed to update gift.</p>}
+      {mutation.isError && (
+        <p className="text-sm text-red-600">{sectionWriteError(mutation.error, "Failed to update gift.")}</p>
+      )}
 
       {/* Row 1: URL + Price */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto]">
@@ -505,6 +672,8 @@ function EditGiftForm({
           className="mt-1 block w-full rounded border border-gray-300 px-3 py-2 text-sm"
         />
       </label>
+
+      <SectionPicker sections={sections} value={section} onChange={setSection} />
 
       <MultipleGiftCheckbox checked={isMultiple} onChange={setIsMultiple} />
 

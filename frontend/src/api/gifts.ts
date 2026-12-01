@@ -1,12 +1,17 @@
 import { apiClient } from "./client";
 import type { Gift, GiftOwnerView } from "../types";
 
-export async function createGift(listId: number, data: { name: string; description?: string; url?: string; price?: string; is_multiple?: boolean }): Promise<Gift | GiftOwnerView> {
+/** Add a gift, last in its group: the section `section_id`, or the unsectioned
+ * gifts when it is omitted. */
+export async function createGift(listId: number, data: { name: string; description?: string; url?: string; price?: string; is_multiple?: boolean; section_id?: number }): Promise<Gift | GiftOwnerView> {
   const response = await apiClient.post(`/lists/${listId}/gifts`, data);
   return response.data;
 }
 
-export async function updateGift(listId: number, giftId: number, data: { name?: string; description?: string | null; url?: string | null; price?: string | null; is_multiple?: boolean }): Promise<Gift | GiftOwnerView> {
+/** Edit a gift. A `section_id` that differs from the gift's moves it to the
+ * bottom of that group, and `null` makes it unsectioned; an unchanged one
+ * leaves it where it is. */
+export async function updateGift(listId: number, giftId: number, data: { name?: string; description?: string | null; url?: string | null; price?: string | null; is_multiple?: boolean; section_id?: number | null }): Promise<Gift | GiftOwnerView> {
   const response = await apiClient.put(`/lists/${listId}/gifts/${giftId}`, data);
   return response.data;
 }

@@ -97,7 +97,7 @@ function serveWrites() {
 
 const ownerList = {
   id: 1, name: "My Wishlist", description: null, owner_id: 1, owner_name: "Owner",
-  is_archived: false, gifts: [], created_at: "2026-01-01", updated_at: "2026-01-01",
+  is_archived: false, sections: [], gifts: [], created_at: "2026-01-01", updated_at: "2026-01-01",
 };
 
 /** The viewer's own claim on the owner's gift. `purchased_at` is what the
@@ -105,7 +105,7 @@ const ownerList = {
 function viewerListWithClaim(purchasedAt: string | null) {
   return {
     id: 1, name: "My Wishlist", description: null, owner_id: 1, owner_name: "Owner",
-    is_archived: false, claim_candidates: [], claim_options: [],
+    is_archived: false, sections: [], claim_candidates: [], claim_options: [],
     gifts: [{
       id: 10, name: "Cast iron skillet", description: null, url: null, price: "39.00",
       is_multiple: false, claim_count: 1, claimed_by_me: true, claimed_at: "2026-01-02",

@@ -149,8 +149,17 @@ export interface Gift {
    * serialises `Decimal` that way. Null is a first-class answer — the claimer
    * skipped the amount — not a missing value to guess at. */
   amount_paid: string | null;
+  /** The section the owner put this gift in, or null when it is unsectioned. */
+  section_id: number | null;
   created_at: string;
   updated_at: string;
+}
+
+/** A named group of gifts on one list, made by its owner (`CONTEXT.md`). It
+ * carries no gifts: each gift names its own `section_id`. */
+export interface ListSection {
+  id: number;
+  name: string;
 }
 
 export interface GiftOwnerView {
@@ -162,6 +171,8 @@ export interface GiftOwnerView {
   /** The owner's own setting, read back. Nothing here says whether the gift
    * has been claimed. */
   is_multiple: boolean;
+  /** The section the owner put this gift in, or null when it is unsectioned. */
+  section_id: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -182,15 +193,18 @@ export interface GiftListDetailOwner {
   /** That person's name, so a row can read "for Gran" without a second request. */
   account_person_name: string | null;
   is_archived: boolean;
+  /** Every section in the owner's order, empty ones included. */
+  sections: ListSection[];
+  /** Every gift in the **arrangement**: unsectioned first, then section by
+   * section. Group them with `groupBySection` in `lib/arrangement`. */
   gifts: GiftOwnerView[];
   created_at: string;
   updated_at: string;
 }
 
 /** `PUT /lists/{id}/arrangement` — the whole arrangement, never a move
- * (ADR 0019). It names every gift the list holds, each once; anything else is
- * refused with a 409. Built by `lib/arrangement.ts`. `sections` stays empty
- * until lists have sections (NEU-2672). */
+ * (ADR 0019). It names every gift and every section the list holds, each once;
+ * anything else is refused with a 409. Built by `lib/arrangement.ts`. */
 export interface ListArrangement {
   unsectioned: number[];
   sections: { id: number; gift_ids: number[] }[];
@@ -212,6 +226,10 @@ export interface GiftListDetailViewer {
   /** That person's name, so a row can read "for Gran" without a second request. */
   account_person_name: string | null;
   is_archived: boolean;
+  /** Every section in the owner's order, empty ones included: hiding an empty
+   * heading is the page's rule, because a filter can empty one too. */
+  sections: ListSection[];
+  /** In the arrangement, as on the owner's payload. */
   gifts: Gift[];
   /** The occasions a claim on this list would be filed under — the backend's
    * `suggested` set (NEU-1269 spec §2). **Its length is the whole prompting
