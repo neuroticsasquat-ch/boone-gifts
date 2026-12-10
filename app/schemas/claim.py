@@ -4,6 +4,7 @@ from decimal import Decimal
 from pydantic import BaseModel
 
 from app.schemas.budget import BudgetBlock
+from app.schemas.money import MoneyInput
 
 
 class PurchaseCreate(BaseModel):
@@ -16,7 +17,7 @@ class PurchaseCreate(BaseModel):
     about being incomplete beats one padded with the owner's asking price.
     """
 
-    amount_paid: Decimal | None = None
+    amount_paid: MoneyInput | None = None
 
 
 class ClaimCreate(BaseModel):
@@ -39,7 +40,7 @@ class ClaimUpdate(BaseModel):
     """
 
     occasion_id: int | None = None
-    amount_paid: Decimal | None = None
+    amount_paid: MoneyInput | None = None
 
 
 class CandidateFamily(BaseModel):
