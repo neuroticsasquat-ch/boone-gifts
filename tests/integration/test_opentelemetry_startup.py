@@ -35,8 +35,15 @@ def _free_port() -> int:
 @contextmanager
 def _serve(tmp_path: Path, otel_env: dict[str, str]) -> Iterator[tuple[str, list[str]]]:
     """Run the production command until the block exits; yield its base URL and a list
-    that holds the process's combined output once it has stopped."""
+    that holds the process's combined output once it has stopped.
+
+    The output goes to a file, not a pipe. Nothing reads a pipe until the server stops,
+    and the workers print ~20 KB at startup (the OTel configurator's tracebacks among it).
+    Once a host's pipes pass `fs.pipe-user-pages-soft`, Linux gives a new pipe only 8 KB,
+    so the workers block mid-write before they accept a connection and `/health` is
+    refused. A Docker VM with many containers running hits that limit."""
     port = _free_port()
+    log_path = tmp_path / "server.log"
     env = {
         **os.environ,
         # `opentelemetry-instrument` finds `uvicorn` on PATH, as Dockerfile.prod arranges.
@@ -46,6 +53,7 @@ def _serve(tmp_path: Path, otel_env: dict[str, str]) -> Iterator[tuple[str, list
         "APP_SENTRY_DSN": "",
         **otel_env,
     }
+    log = log_path.open("w")
     proc = subprocess.Popen(
         [
             str(OPENTELEMETRY_INSTRUMENT),
@@ -60,9 +68,8 @@ def _serve(tmp_path: Path, otel_env: dict[str, str]) -> Iterator[tuple[str, list
         ],
         cwd=REPO_ROOT,
         env=env,
-        stdout=subprocess.PIPE,
+        stdout=log,
         stderr=subprocess.STDOUT,
-        text=True,
     )
     output: list[str] = []
     try:
@@ -70,11 +77,12 @@ def _serve(tmp_path: Path, otel_env: dict[str, str]) -> Iterator[tuple[str, list
     finally:
         proc.terminate()
         try:
-            out, _ = proc.communicate(timeout=30)
+            proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
             proc.kill()
-            out, _ = proc.communicate()
-        output.append(out)
+            proc.wait()
+        log.close()
+        output.append(log_path.read_text(errors="replace"))
 
 
 def _wait_healthy(base_url: str) -> httpx.Response:
