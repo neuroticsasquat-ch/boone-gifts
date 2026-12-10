@@ -49,6 +49,17 @@ def test_create_gift(client, member_headers, sample_list):
     assert data["price"] == "19.99"
 
 
+def test_create_gift_accepts_a_price_typed_with_a_dollar_sign(client, member_headers, sample_list):
+    # A phone user typed "$120" and got a bare "Failed to add gift." (a 422).
+    response = client.post(
+        f"/lists/{sample_list.id}/gifts",
+        headers=member_headers,
+        json={"name": "perfume", "price": "$1,200"},
+    )
+    assert response.status_code == 201
+    assert Decimal(response.json()["price"]) == Decimal("1200")
+
+
 def test_create_gift_minimal(client, member_headers, sample_list):
     response = client.post(
         f"/lists/{sample_list.id}/gifts",

@@ -24,6 +24,7 @@ import {
   type GiftDropTarget,
 } from "../../lib/arrangement";
 import { formatMoney, sumMoney } from "../../lib/money";
+import { giftWriteError } from "../../lib/gift-write-error";
 import { failureMessage } from "../../lib/request-failure";
 import { useTimeout } from "../../hooks/useTimeout";
 import { useStrippedSearchParam } from "../../hooks/useSearchParamState";
@@ -666,7 +667,7 @@ function AddGiftForm({
       {isOpen && (
         <form onSubmit={handleSubmit} className="rounded-lg bg-white p-4 shadow space-y-3">
           {mutation.isError && (
-            <p className="text-sm text-red-600">{sectionWriteError(mutation.error, "Failed to add gift.")}</p>
+            <p className="text-sm text-red-600">{giftWriteError(mutation.error, "Failed to add gift.")}</p>
           )}
 
           {/* Row 1: URL + Price */}
@@ -819,7 +820,7 @@ function EditGiftForm({
   return (
     <form onSubmit={handleSubmit} className="rounded-lg bg-white p-4 shadow space-y-3">
       {mutation.isError && (
-        <p className="text-sm text-red-600">{sectionWriteError(mutation.error, "Failed to update gift.")}</p>
+        <p className="text-sm text-red-600">{giftWriteError(mutation.error, "Failed to update gift.")}</p>
       )}
 
       {/* Row 1: URL + Price */}

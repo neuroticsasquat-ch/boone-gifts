@@ -3,6 +3,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.money import MoneyInput
+
 
 class BudgetWrite(BaseModel):
     """The target the user is setting, on `PUT .../budget` — the overall's or
@@ -14,7 +16,7 @@ class BudgetWrite(BaseModel):
     by the schema; zero is allowed, and reads as "I mean to spend nothing here".
     """
 
-    amount: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
+    amount: MoneyInput = Field(ge=0, max_digits=10, decimal_places=2)
 
 
 class BudgetRollup(BaseModel):
