@@ -9,7 +9,7 @@ these instead of writing claim SQL of their own.
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import case, delete, func, select
+from sqlalchemy import Select, case, delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -156,8 +156,11 @@ _GIFTEE_COLUMNS = (
     GiftList.recipient_name,
 )
 
+# claim, gift, list name, then the three giftee columns.
+type _ShoppingSelect = Select[Claim, Gift, str, int, int | None, str | None]
 
-def _shopping_select():
+
+def _shopping_select() -> _ShoppingSelect:
     """The shopping row, minus the scope that selects it.
 
     Both shopping tabs read the same thing — the caller's own claims and the
@@ -178,7 +181,7 @@ def _shopping_select():
     )
 
 
-def _shopping_rows(db: Session, statement) -> list[dict]:
+def _shopping_rows(db: Session, statement: _ShoppingSelect) -> list[dict]:
     return [
         {
             "claim_id": claim.id,
