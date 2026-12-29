@@ -4,7 +4,7 @@ REST API for Boone Gifts, a gift list and wishlist platform. Users create gift l
 
 For architecture, conventions, and the visibility model, see [`AGENTS.md`](AGENTS.md).
 
-The React frontend lives in this repo under [`frontend/`](frontend/README.md), and `task up` starts both.
+The React frontend lives in this repo under [`frontend/`](frontend/README.md), and `task up` starts them both.
 
 ## Tech Stack
 
